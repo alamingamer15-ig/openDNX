@@ -1023,6 +1023,8 @@ static void gpu_scheduler_self_test(void) {
 
 static volatile uint64_t smp_test_completed;
 static volatile uint64_t smp_parallel_arrived;
+static volatile uint32_t smp_parallel_failed;
+static volatile uint64_t smp_parallel_start;
 static volatile uint64_t smp_cpu_hits[DNL_MAX_CPUS];
 
 static void smp_test_worker(void *argument) {
@@ -1041,8 +1043,14 @@ static void smp_test_worker(void *argument) {
      */
     const uint64_t required = cpu_local_online_mask();
     while ((__atomic_load_n(&smp_parallel_arrived, __ATOMIC_ACQUIRE) &
-            required) != required)
+            required) != required) {
+        if (pit_get_ticks() -
+                __atomic_load_n(&smp_parallel_start, __ATOMIC_ACQUIRE) >= 1000u) {
+            __atomic_store_n(&smp_parallel_failed, 1u, __ATOMIC_RELEASE);
+            break;
+        }
         __asm__ volatile("pause");
+    }
 
     __atomic_add_fetch(&smp_test_completed, 1u, __ATOMIC_RELEASE);
 }
@@ -1056,6 +1064,8 @@ static void smp_scheduler_self_test(void) {
     }
     smp_test_completed = 0;
     smp_parallel_arrived = 0;
+    __atomic_store_n(&smp_parallel_failed, 0u, __ATOMIC_RELEASE);
+    __atomic_store_n(&smp_parallel_start, pit_get_ticks(), __ATOMIC_RELEASE);
     for (uint32_t cpu = 0; cpu < DNL_MAX_CPUS; ++cpu)
         smp_cpu_hits[cpu] = 0;
 
@@ -1069,9 +1079,11 @@ static void smp_scheduler_self_test(void) {
 
     const uint64_t start = pit_get_ticks();
     while (__atomic_load_n(&smp_test_completed, __ATOMIC_ACQUIRE) < count &&
+           !__atomic_load_n(&smp_parallel_failed, __ATOMIC_ACQUIRE) &&
            pit_get_ticks() - start < 1000u)
         __asm__ volatile("hlt");
-    if ((__atomic_load_n(&smp_parallel_arrived, __ATOMIC_ACQUIRE) & mask) != mask)
+    if (__atomic_load_n(&smp_parallel_failed, __ATOMIC_ACQUIRE) ||
+        (__atomic_load_n(&smp_parallel_arrived, __ATOMIC_ACQUIRE) & mask) != mask)
         kernel_test_halt("SMP scheduler: CPUs did not reach the parallel barrier");
     if (__atomic_load_n(&smp_test_completed, __ATOMIC_ACQUIRE) != count)
         kernel_test_halt("SMP scheduler: parallel workers did not complete");
