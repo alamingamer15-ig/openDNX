@@ -1051,7 +1051,7 @@ static void smp_scheduler_self_test(void) {
     const uint64_t mask = cpu_local_online_mask();
     const uint32_t count = cpu_local_online_count();
     if (count < 2u) {
-        serial_write("SMP scheduler: skipped (only one CPU online)\\n");
+        serial_write("SMP scheduler: skipped (only one CPU online)\n");
         return;
     }
     smp_test_completed = 0;
@@ -1082,7 +1082,7 @@ static void smp_scheduler_self_test(void) {
 
     while (scheduler_reaped_count() < scheduler_task_count())
         __asm__ volatile("hlt");
-    serial_write("SMP scheduler: parallel task execution on every online CPU passed\\n");
+    serial_write("SMP scheduler: parallel task execution on every online CPU passed\n");
 }
 
 #define SMP_TLB_TEST_VA 0x0000004000000000ull
