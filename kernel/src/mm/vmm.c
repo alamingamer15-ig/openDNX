@@ -62,7 +62,31 @@ static int tlb_shootdown(uint64_t root_physical, uint64_t address,
 
     const uint64_t mask = cpu_local_online_mask();
     const uint32_t self = cpu_local_current_id();
-    uint64_t targets = mask & ~(1ull << self);
+    const uint64_t kernel_root = (uint64_t)(uintptr_t)root_table;
+    uint64_t targets = 0;
+
+    /*
+     * User address spaces are private: only CPUs currently executing this
+     * root can retain translations for it. Sending a shootdown to unrelated
+     * CPUs needlessly stalls page-fault recovery behind their interrupt
+     * state, and can time out while another CPU is in an unrelated critical
+     * section. Kernel mappings remain shared, so they still require every
+     * online CPU to invalidate.
+     */
+    for (uint32_t cpu = 0; cpu < DNL_MAX_CPUS; ++cpu) {
+        if (cpu == self || !(mask & (1ull << cpu)))
+            continue;
+        if (root_physical == kernel_root) {
+            targets |= 1ull << cpu;
+            continue;
+        }
+        dnl_address_space_t *space =
+            __atomic_load_n(&active_spaces[cpu], __ATOMIC_ACQUIRE);
+        if (space &&
+            __atomic_load_n(&space->root_physical, __ATOMIC_ACQUIRE) ==
+                root_physical)
+            targets |= 1ull << cpu;
+    }
     if (!targets)
         return 0;
     if (!lapic_is_available())
