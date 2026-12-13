@@ -1022,13 +1022,36 @@ static void gpu_scheduler_self_test(void) {
 }
 
 static volatile uint64_t smp_test_completed;
+static volatile uint64_t smp_parallel_arrived;
+static volatile uint32_t smp_parallel_failed;
+static volatile uint64_t smp_parallel_start;
 static volatile uint64_t smp_cpu_hits[DNL_MAX_CPUS];
 
 static void smp_test_worker(void *argument) {
-    (void)argument;
+    const uint32_t expected_cpu = (uint32_t)(uintptr_t)argument;
     const uint32_t cpu = scheduler_current_cpu_id();
-    if (cpu < DNL_MAX_CPUS)
-        __atomic_add_fetch(&smp_cpu_hits[cpu], 1u, __ATOMIC_RELAXED);
+    if (cpu >= DNL_MAX_CPUS || cpu != expected_cpu)
+        kernel_test_halt("SMP scheduler: CPU affinity was not respected");
+
+    __atomic_add_fetch(&smp_cpu_hits[cpu], 1u, __ATOMIC_RELAXED);
+    __atomic_fetch_or(&smp_parallel_arrived, 1ull << cpu, __ATOMIC_RELEASE);
+
+    /*
+     * Every CPU must reach this barrier before any worker can finish. Since
+     * each worker is pinned to a different CPU, success proves that the
+     * scheduler ran them simultaneously rather than merely round-robin.
+     */
+    const uint64_t required = cpu_local_online_mask();
+    while ((__atomic_load_n(&smp_parallel_arrived, __ATOMIC_ACQUIRE) &
+            required) != required) {
+        if (pit_get_ticks() -
+                __atomic_load_n(&smp_parallel_start, __ATOMIC_ACQUIRE) >= 1000u) {
+            __atomic_store_n(&smp_parallel_failed, 1u, __ATOMIC_RELEASE);
+            break;
+        }
+        __asm__ volatile("pause");
+    }
+
     __atomic_add_fetch(&smp_test_completed, 1u, __ATOMIC_RELEASE);
 }
 
@@ -1040,29 +1063,39 @@ static void smp_scheduler_self_test(void) {
         return;
     }
     smp_test_completed = 0;
+    smp_parallel_arrived = 0;
+    __atomic_store_n(&smp_parallel_failed, 0u, __ATOMIC_RELEASE);
+    __atomic_store_n(&smp_parallel_start, pit_get_ticks(), __ATOMIC_RELEASE);
     for (uint32_t cpu = 0; cpu < DNL_MAX_CPUS; ++cpu)
         smp_cpu_hits[cpu] = 0;
-    for (uint32_t i = 0; i < count; ++i)
-        if (scheduler_create_task(smp_test_worker, 0,
-                DNL_TASK_PRIORITY_NORMAL, mask) < 0)
-            kernel_test_halt("SMP scheduler: task creation failed");
+
+    for (uint32_t cpu = 0; cpu < DNL_MAX_CPUS; ++cpu) {
+        if (!(mask & (1ull << cpu)))
+            continue;
+        if (scheduler_create_task(smp_test_worker, (void *)(uintptr_t)cpu,
+                DNL_TASK_PRIORITY_NORMAL, 1ull << cpu) < 0)
+            kernel_test_halt("SMP scheduler: pinned worker creation failed");
+    }
 
     const uint64_t start = pit_get_ticks();
     while (__atomic_load_n(&smp_test_completed, __ATOMIC_ACQUIRE) < count &&
+           !__atomic_load_n(&smp_parallel_failed, __ATOMIC_ACQUIRE) &&
            pit_get_ticks() - start < 1000u)
         __asm__ volatile("hlt");
+    if (__atomic_load_n(&smp_parallel_failed, __ATOMIC_ACQUIRE) ||
+        (__atomic_load_n(&smp_parallel_arrived, __ATOMIC_ACQUIRE) & mask) != mask)
+        kernel_test_halt("SMP scheduler: CPUs did not reach the parallel barrier");
     if (__atomic_load_n(&smp_test_completed, __ATOMIC_ACQUIRE) != count)
-        kernel_test_halt("SMP scheduler: tasks did not complete");
+        kernel_test_halt("SMP scheduler: parallel workers did not complete");
     for (uint32_t cpu = 0; cpu < DNL_MAX_CPUS; ++cpu)
         if ((mask & (1ull << cpu)) &&
-            __atomic_load_n(&smp_cpu_hits[cpu], __ATOMIC_ACQUIRE) == 0)
-            kernel_test_halt("SMP scheduler: an online CPU did not execute work");
+            __atomic_load_n(&smp_cpu_hits[cpu], __ATOMIC_ACQUIRE) != 1u)
+            kernel_test_halt("SMP scheduler: a CPU did not execute exactly one worker");
 
     while (scheduler_reaped_count() < scheduler_task_count())
         __asm__ volatile("hlt");
     serial_write("SMP scheduler: parallel task execution on every online CPU passed\n");
 }
-
 
 #define SMP_TLB_TEST_VA 0x0000004000000000ull
 #define SMP_TEST_TIMEOUT_TICKS 1000u

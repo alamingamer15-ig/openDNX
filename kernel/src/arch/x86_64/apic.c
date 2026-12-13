@@ -21,6 +21,7 @@
 #define APIC_LVT_ERROR 0x370u
 #define APIC_LVT_MASKED (1u << 16)
 #define APIC_SPURIOUS_VECTOR 0xffu
+#define APIC_INIT_ASSERT_DELAY_LOOPS 1000000u
 
 static volatile uint32_t *lapic;
 static volatile uint32_t available;
@@ -129,11 +130,21 @@ int lapic_send_init(uint32_t destination) {
     int result = -1;
     if (lapic_wait_delivery() == 0) {
         lapic_write(APIC_ICR_HIGH, destination << 24);
+        /* Assert INIT and wait for delivery before starting the hold time. */
         lapic_write(APIC_ICR_LOW, APIC_ICR_INIT |
                     APIC_ICR_LEVEL_ASSERT | APIC_ICR_TRIGGER_LEVEL);
         if (lapic_wait_delivery() == 0) {
-            /* Complete the INIT assert/deassert sequence before SIPI. */
-            lapic_write(APIC_ICR_LOW, APIC_ICR_INIT | APIC_ICR_TRIGGER_LEVEL);
+            /*
+             * Keep INIT asserted before deasserting it. Linux's x86 SMP
+             * startup path follows the same assert -> delay -> deassert
+             * ordering. Keep the ICR lock held so another sender cannot
+             * interleave a different command into this INIT sequence.
+             */
+            for (volatile uint32_t i = 0;
+                 i < APIC_INIT_ASSERT_DELAY_LOOPS; ++i)
+                __asm__ volatile("pause");
+            lapic_write(APIC_ICR_LOW,
+                        APIC_ICR_INIT | APIC_ICR_TRIGGER_LEVEL);
             result = lapic_wait_delivery();
         }
     }
