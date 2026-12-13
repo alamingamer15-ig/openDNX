@@ -1,5 +1,7 @@
 # openDNX
 
+> **Domain clarification:** Please don't confuse this project with [opendnx.com](https://opendnx.com/). We do not own or operate that domain; it is owned by OpenDNS. This project is independent and is not affiliated with the domain or its owner.
+
 Also openDNX is not a registered trademark of mine. if someone occupies it. This project is not related nor associated with it.
 
 openDNX is a Kernel in development :)
