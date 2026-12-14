@@ -168,9 +168,10 @@ int dnl_ext2_mount(dnl_ext2_fs_t*f,dnl_block_device_t*d){
  if(incompat&~EXT2_FEATURE_INCOMPAT_FILETYPE)return -1;
  uint32_t compat=rd32(sb+92),ro_compat=rd32(sb+100);
  if((compat&EXT2_FEATURE_COMPAT_HAS_JOURNAL)||(ro_compat&~EXT2_FEATURE_RO_COMPAT_SUPPORTED))return -1;
+ uint32_t blocks=rd32(sb+4);
  f->device=d;f->block_size=block_size;f->inodes_per_group=rd32(sb+40);f->blocks_per_group=rd32(sb+32);f->inode_size=rd16(sb+88);if(!f->inode_size)f->inode_size=128;
  f->first_data_block=rd32(sb+20);f->blocks_count=blocks;f->inodes_count=rd32(sb);f->feature_compat=compat;f->feature_incompat=incompat;f->feature_ro_compat=ro_compat;
- uint32_t blocks=rd32(sb+4);if(!f->blocks_per_group||blocks<=f->first_data_block)return -1;
+ if(!f->blocks_per_group||blocks<=f->first_data_block)return -1;
  uint32_t groups=(blocks-f->first_data_block+f->blocks_per_group-1u)/f->blocks_per_group;
  f->groups_count=groups;f->mounted=(f->inodes_per_group&&f->blocks_per_group&&groups&&f->inode_size>=128&&f->inode_size<=block_size)?1u:0u;return f->mounted?0:-1;
 }
