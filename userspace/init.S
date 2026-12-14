@@ -7,7 +7,7 @@ _start:
     subq $64, %rsp
     leaq arg0(%rip), %rax
     movq %rax, 0(%rsp)
-    leaq(arg_i)(%rip), %rax
+    leaq arg_i(%rip), %rax
     movq %rax, 8(%rsp)
     movq $0, 16(%rsp)
     leaq env_path(%rip), %rax
