@@ -131,6 +131,28 @@ static int64_t linux_sys_mprotect(uint64_t address, uint64_t length,
         ? 0 : -12;
 }
 
+
+static int64_t linux_sys_openat(uint64_t dirfd,uint64_t user_path,
+                                uint32_t flags,uint32_t mode) {
+    dnl_address_space_t *space=process_get_address_space(process_current_pid());
+    char path[256];int r=copy_user_path(space,user_path,path,sizeof(path));
+    if(r)return r;
+    return dnl_vfs_openat(process_current_pid(),(int)dirfd,path,flags,mode);
+}
+static int64_t linux_sys_pipe2(uint64_t user_fds,uint32_t flags) {
+    dnl_address_space_t *space=process_get_address_space(process_current_pid());
+    if(!space)return -14;
+    int descriptors[2];
+    int r=dnl_vfs_pipe2(process_current_pid(),flags,descriptors);
+    if(r)return r;
+    if(copy_to_user(space,user_fds,descriptors,sizeof(descriptors))!=0){
+        (void)dnl_vfs_close(process_current_pid(),descriptors[0]);
+        (void)dnl_vfs_close(process_current_pid(),descriptors[1]);
+        return -14;
+    }
+    return 0;
+}
+
 #define LINUX_AT_FDCWD (-100)
 static int64_t linux_sys_chmod(uint64_t user_path,uint32_t mode){
  dnl_address_space_t *space=process_get_address_space(process_current_pid());char path[256];
@@ -437,6 +459,10 @@ int64_t dnl_x86_64_syscall_dispatch(
         return (int64_t)process_brk(frame->rdi);
     case DNL_LINUX_X86_64_NR_OPEN:
         return linux_sys_open(frame->rdi,(uint32_t)frame->rsi,(uint32_t)frame->rdx);
+    case DNL_LINUX_X86_64_NR_OPENAT:
+        return linux_sys_openat(frame->rdi,frame->rsi,(uint32_t)frame->rdx,(uint32_t)frame->r10);
+    case DNL_LINUX_X86_64_NR_PIPE2:
+        return linux_sys_pipe2(frame->rdi,(uint32_t)frame->rsi);
     case DNL_LINUX_X86_64_NR_CLOSE:
         return dnl_vfs_close(process_current_pid(),(int)frame->rdi);
     case DNL_LINUX_X86_64_NR_STAT:
