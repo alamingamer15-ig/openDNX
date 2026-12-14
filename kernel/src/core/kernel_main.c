@@ -919,7 +919,7 @@ static void process_self_test(void) {
             dnl_vfs_stat(1, "/readme.txt", &disk_status) != 0 ||
             (disk_status.st_mode & 07777u) != original_mode)
             kernel_test_halt("ext2: persistent test cleanup failed");
-        serial_write("[ext2] VFS persistent write + chmod test passed\n");
+        serial_write("[ext2] VFS disk write + chmod smoke test passed\n");
     }
     if (dnl_vfs_self_test() != 0)
         kernel_test_halt("VFS: RAM filesystem self-test failed");
@@ -1781,7 +1781,7 @@ _Noreturn void kernel_main(const dnl_boot_info_t *info) {
                 dnl_vfs_mount_ext2(&root_ext2) == 0) {
                 serial_write("[VFS] ext2 root backend attached\n");
                 if (ext2_vfs_write_chmod_self_test() == 0)
-                    serial_write("[ext2] VFS persistent write + chmod test passed\n");
+                    serial_write("[ext2] VFS disk write + chmod smoke test passed\n");
                 else
                     kernel_test_halt("ext2: VFS write/chmod smoke test failed");
             }
