@@ -31,4 +31,9 @@ typedef struct {
 int dnl_partition_scan(dnl_block_device_t *device,
                        dnl_partition_list_t *partitions);
 
+/* Construct a bounded block-device view for a discovered partition. */
+int dnl_partition_device_init(dnl_block_device_t *disk,
+                              const dnl_partition_list_t *partitions,
+                              uint32_t index, dnl_block_device_t *out);
+
 #endif
