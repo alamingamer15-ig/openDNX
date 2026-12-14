@@ -11,7 +11,8 @@
 #define EXT2_FEATURE_INCOMPAT_EXTENTS 0x40u
 #define EXT2_S_IFMT 0xf000u
 #define EXT2_S_IFDIR 0x4000u
-static uint8_t io[4096];\nstatic uint8_t sector_io[512];
+static uint8_t io[4096];
+static uint8_t sector_io[512];
 static uint8_t inode_io[4096];
 static uint8_t dir_io[4096];
 static uint16_t rd16(const uint8_t*p){return (uint16_t)p[0]|((uint16_t)p[1]<<8);}
@@ -52,10 +53,13 @@ int dnl_ext2_mount(dnl_ext2_fs_t*f,dnl_block_device_t*d){
  uint32_t log=rd32(sb+24);if(log>2)return -1;
  uint32_t block_size=1024u<<log;uint32_t incompat=rd32(sb+96);
  if(incompat&~EXT2_FEATURE_INCOMPAT_FILETYPE)return -1;
- uint32_t compat=rd32(sb+92),ro_compat=rd32(sb+100);\n if((compat&EXT2_FEATURE_COMPAT_HAS_JOURNAL)||(ro_compat&~EXT2_FEATURE_RO_COMPAT_SUPPORTED))return -1;
+ uint32_t compat=rd32(sb+92),ro_compat=rd32(sb+100);
+ if((compat&EXT2_FEATURE_COMPAT_HAS_JOURNAL)||(ro_compat&~EXT2_FEATURE_RO_COMPAT_SUPPORTED))return -1;
  f->device=d;f->block_size=block_size;f->inodes_per_group=rd32(sb+40);f->blocks_per_group=rd32(sb+32);f->inode_size=rd16(sb+88);if(!f->inode_size)f->inode_size=128;
  f->first_data_block=rd32(sb+20);f->feature_compat=compat;f->feature_incompat=incompat;f->feature_ro_compat=ro_compat;
- uint32_t blocks=rd32(sb+4);if(!f->blocks_per_group||blocks<=f->first_data_block)return -1;\n uint32_t groups=(blocks-f->first_data_block+f->blocks_per_group-1u)/f->blocks_per_group;\n f->groups_count=groups;f->mounted=(f->inodes_per_group&&f->blocks_per_group&&groups&&f->inode_size>=128&&f->inode_size<=block_size)?1u:0u;return f->mounted?0:-1;
+ uint32_t blocks=rd32(sb+4);if(!f->blocks_per_group||blocks<=f->first_data_block)return -1;
+ uint32_t groups=(blocks-f->first_data_block+f->blocks_per_group-1u)/f->blocks_per_group;
+ f->groups_count=groups;f->mounted=(f->inodes_per_group&&f->blocks_per_group&&groups&&f->inode_size>=128&&f->inode_size<=block_size)?1u:0u;return f->mounted?0:-1;
 }
 static int dir_find(dnl_ext2_fs_t*f,const dnl_ext2_inode_t*dir,const char*name,uint32_t*out){
  if((dir->mode&EXT2_S_IFMT)!=EXT2_S_IFDIR)return -1;size_t nl=0;while(name[nl]){if(++nl>DNL_EXT2_NAME_MAX)return -1;}
