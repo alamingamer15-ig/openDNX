@@ -79,7 +79,7 @@ static int ext2_vfs_write_chmod_self_test(void) {
     /* Create a new disk-backed file, then verify it through a fresh open.
      * On the second QEMU boot the same file must already contain this payload,
      * proving the directory entry, inode, allocation bitmap and data survived. */
-    static const char persistent_text[] = "openDNX ext2 persistent-file test v1\\n";
+    static const char persistent_text[] = "openDNX ext2 persistent-file test v1\n";
     int64_t created = dnl_vfs_open(1u, "/vfs-persistent-test.txt",
         DNL_VFS_O_CREAT | DNL_VFS_O_EXCL | DNL_VFS_O_RDWR, 0644u);
     if (created >= 3) {
