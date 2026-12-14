@@ -415,9 +415,14 @@ int dnl_ext2_mkdir(dnl_ext2_fs_t*f,const char*path,uint16_t mode,
  uint32_t ino,block;int r=alloc_inode(f,&ino);if(r)return r;
  r=alloc_block(f,&block);if(r){(void)free_inode(f,ino);return r;}
  zero(dir_io,f->block_size);
- wr32(dir_io,ino);wr16(dir_io+4,12u);dir_io[6]=1u;dir_io[7]=2u;dir_io[8]='.';
+ wr32(dir_io,ino);wr16(dir_io+4,12u);
+ if(f->feature_incompat&EXT2_FEATURE_INCOMPAT_FILETYPE){dir_io[6]=1u;dir_io[7]=2u;}
+ else wr16(dir_io+6,1u);
+ dir_io[8]='.';
  wr32(dir_io+12,parent_ino);wr16(dir_io+16,(uint16_t)(f->block_size-12u));
- dir_io[18]=2u;dir_io[19]=2u;dir_io[20]='.';dir_io[21]='.';
+ if(f->feature_incompat&EXT2_FEATURE_INCOMPAT_FILETYPE){dir_io[18]=2u;dir_io[19]=2u;}
+ else wr16(dir_io+18,2u);
+ dir_io[20]='.';dir_io[21]='.';
  if(write_bytes(f,(uint64_t)block*f->block_size,dir_io,f->block_size)!=0){
   (void)free_block(f,block);(void)free_inode(f,ino);return -5;
  }
