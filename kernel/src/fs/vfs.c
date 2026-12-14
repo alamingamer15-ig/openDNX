@@ -125,7 +125,12 @@ int64_t dnl_vfs_openat(uint64_t pid,int dirfd,const char *path,uint32_t flags,ui
   if((flags&DNL_VFS_O_CREAT)&&(flags&DNL_VFS_O_EXCL)){unlock_fs(f);return -17;}
   if((disk_inode.mode&0xf000u)==0x4000u){unlock_fs(f);return -21;}
   if((disk_inode.mode&0xf000u)!=0x8000u){unlock_fs(f);return -2;}
-  if((flags&DNL_VFS_O_TRUNC)||((flags&3)!=DNL_VFS_O_RDONLY&&!dnl_ext2_writable(disk_fs))){unlock_fs(f);return -30;}
+  if((flags&DNL_VFS_O_TRUNC)&&(flags&3)==DNL_VFS_O_RDONLY){unlock_fs(f);return -22;}
+  if(((flags&3)!=DNL_VFS_O_RDONLY|| (flags&DNL_VFS_O_TRUNC))&&!dnl_ext2_writable(disk_fs)){unlock_fs(f);return -30;}
+  if(flags&DNL_VFS_O_TRUNC){
+   int tr=dnl_ext2_truncate(disk_fs,&disk_inode,disk_ino,0u);
+   if(tr){unlock_fs(f);return tr;}
+  }
   disk_file=1;
  }
  if(ix==-2&&!disk_file&&(flags&DNL_VFS_O_CREAT))ix=create_node_at(p,base,path,NODE_FILE,mode&~p->mask);
