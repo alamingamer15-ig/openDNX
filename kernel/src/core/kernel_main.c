@@ -33,6 +33,7 @@
 #include "sync/rwlock.h"
 #include "fs/vfs.h"
 #include "drivers/ata_pio.h"
+#include "drivers/virtio_blk.h"
 #include "fs/ext2.h"
 #include "drivers/serial/uart16550.h"
 #include "drivers/input/ps2_keyboard.h"
@@ -1700,9 +1701,19 @@ _Noreturn void kernel_main(const dnl_boot_info_t *info) {
     serial_write("[PCI] discovered devices: ");
     serial_u64(dnl_pci_device_count());
     serial_write("\n");
-    if (dnl_ata_primary_init() == 0) {
-        dnl_block_device_t *disk = dnl_ata_primary_device();
-        serial_write("[ATA] primary master: ");
+    dnl_block_device_t *disk = 0;
+    if (dnl_virtio_blk_init() == 0) {
+        disk = dnl_virtio_blk_device();
+        serial_write("[VirtIO-blk] transitional PCI block device online: ");
+        serial_u64(disk ? disk->block_count : 0);
+        serial_write(" sectors\\n");
+    } else {
+        serial_write("[VirtIO-blk] unavailable; trying legacy ATA fallback\\n");
+        if (dnl_ata_primary_init() == 0)
+            disk = dnl_ata_primary_device();
+    }
+    if (disk) {
+        serial_write("[block] selected disk: ");
         serial_u64(disk ? disk->block_count : 0);
         serial_write(" sectors (512-byte), writable block device online\n");
         if (disk && dnl_ext2_mount(&root_ext2, disk) == 0) {
