@@ -953,6 +953,34 @@ static void process_self_test(void) {
                 kernel_test_halt("ext2: grown file contents mismatch");
         if (dnl_vfs_close(1, (int)disk_fd) != 0)
             kernel_test_halt("ext2: growth test close failed");
+        /* Exercise O_TRUNC's block reclamation, then regrow the same file. */
+        disk_fd = dnl_vfs_open(1, "/readme.txt",
+                               DNL_VFS_O_WRONLY | DNL_VFS_O_TRUNC, 0);
+        if (disk_fd < 3 ||
+            dnl_vfs_fstat(1, (int)disk_fd, &disk_status) != 0 ||
+            disk_status.st_size != 0 ||
+            dnl_vfs_write(1, (int)disk_fd, growth_payload,
+                          sizeof(growth_payload)) !=
+                (int64_t)sizeof(growth_payload) ||
+            dnl_vfs_close(1, (int)disk_fd) != 0)
+            kernel_test_halt("ext2: truncate and regrow failed");
+        disk_fd = dnl_vfs_open(1, "/readme.txt", DNL_VFS_O_RDONLY, 0);
+        if (disk_fd < 3 ||
+            dnl_vfs_fstat(1, (int)disk_fd, &disk_status) != 0 ||
+            disk_status.st_size != (int64_t)sizeof(growth_payload) ||
+            dnl_vfs_lseek(1, (int)disk_fd,
+                          (int64_t)(sizeof(growth_payload) - 16u), 0) < 0 ||
+            dnl_vfs_read(1, (int)disk_fd, growth_verify,
+                         sizeof(growth_verify)) !=
+                (int64_t)sizeof(growth_verify))
+            kernel_test_halt("ext2: truncated file verification failed");
+        for (size_t i = 0; i < sizeof(growth_verify); ++i)
+            if (growth_verify[i] !=
+                growth_payload[sizeof(growth_payload) -
+                               sizeof(growth_verify) + i])
+                kernel_test_halt("ext2: truncated file data mismatch");
+        if (dnl_vfs_close(1, (int)disk_fd) != 0)
+            kernel_test_halt("ext2: truncate verification close failed");
         serial_write("[ext2] VFS allocated file growth + chmod smoke test passed\n");
     }
     if (dnl_vfs_self_test() != 0)
