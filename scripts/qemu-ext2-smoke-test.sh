@@ -27,8 +27,8 @@ trap cleanup EXIT
 
 deadline=$((SECONDS + 120))
 while (( SECONDS < deadline )); do
-    if [[ -f "$LOG" ]] && grep -Fq "[VirtIO-blk] transitional PCI block device online" "$LOG" && grep -Fq "[ext2] VFS persistent write + chmod test passed" "$LOG"; then
-        echo "VirtIO-blk + ext2 + VFS persistent write/chmod test passed."
+    if [[ -f "$LOG" ]] && grep -Fq "[VirtIO-blk] transitional PCI block device online" "$LOG" && grep -Fq "[ext2] VFS disk write + chmod smoke test passed" "$LOG"; then
+        echo "VirtIO-blk + ext2 + VFS disk write/chmod smoke test passed."
         exit 0
     fi
     if ! kill -0 "$qemu_pid" 2>/dev/null; then
