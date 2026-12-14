@@ -1035,6 +1035,16 @@ static void process_self_test(void) {
             if (dnl_vfs_close(1, (int)persistent_fd) != 0)
                 kernel_test_halt("ext2: persistent file close failed");
         }
+        /* Restore the fixture so a second boot starts from identical input. */
+        disk_fd = dnl_vfs_open(1, "/readme.txt",
+            DNL_VFS_O_WRONLY | DNL_VFS_O_TRUNC, 0);
+        if (disk_fd < 3 ||
+            dnl_vfs_write(1, (int)disk_fd, expected_disk_text,
+                          sizeof(expected_disk_text) - 1u) !=
+                (int64_t)(sizeof(expected_disk_text) - 1u) ||
+            dnl_vfs_close(1, (int)disk_fd) != 0 ||
+            dnl_vfs_chmod(1, "/readme.txt", original_mode) != 0)
+            kernel_test_halt("ext2: fixture restoration failed");
         serial_write("[ext2] VFS file creation + reboot-persistence sentinel passed\n");
         serial_write("[ext2] VFS allocated file growth + chmod smoke test passed\n");
     }
