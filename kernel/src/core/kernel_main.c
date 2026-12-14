@@ -76,6 +76,33 @@ static int ext2_vfs_write_chmod_self_test(void) {
         dnl_vfs_fchmod(1u, (int)fd, before.st_mode & 07777u) != 0 ||
         dnl_vfs_close(1u, (int)fd) != 0)
         return -1;
+    /* Create a new disk-backed file, then verify it through a fresh open.
+     * On the second QEMU boot the same file must already contain this payload,
+     * proving the directory entry, inode, allocation bitmap and data survived. */
+    static const char persistent_text[] = "openDNX ext2 persistent-file test v1\\n";
+    int64_t created = dnl_vfs_open(1u, "/vfs-persistent-test.txt",
+        DNL_VFS_O_CREAT | DNL_VFS_O_EXCL | DNL_VFS_O_RDWR, 0644u);
+    if (created >= 3) {
+        if (dnl_vfs_write(1u, (int)created, persistent_text,
+                          sizeof(persistent_text) - 1u) !=
+                (int64_t)(sizeof(persistent_text) - 1u) ||
+            dnl_vfs_close(1u, (int)created) != 0)
+            return -1;
+    } else {
+        created = dnl_vfs_open(1u, "/vfs-persistent-test.txt",
+                               DNL_VFS_O_RDONLY, 0u);
+        char persistent_verify[sizeof(persistent_text)];
+        if (created < 3 ||
+            dnl_vfs_read(1u, (int)created, persistent_verify,
+                         sizeof(persistent_text) - 1u) !=
+                (int64_t)(sizeof(persistent_text) - 1u))
+            return -1;
+        for (size_t i = 0; i < sizeof(persistent_text) - 1u; ++i)
+            if (persistent_verify[i] != persistent_text[i])
+                return -1;
+        if (dnl_vfs_close(1u, (int)created) != 0)
+            return -1;
+    }
     dnl_vfs_process_close_all(1u);
     return 0;
 }
