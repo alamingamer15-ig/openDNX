@@ -44,7 +44,7 @@ int64_t dnl_vfs_lseek(uint64_t pid,int fd,int64_t offset,int whence);
 int dnl_vfs_fstat(uint64_t pid,int fd,dnl_linux_stat_t *status);
 int dnl_vfs_stat(uint64_t pid,const char *path,dnl_linux_stat_t *status);
 int dnl_vfs_statat(uint64_t pid,int dirfd,const char *path,uint32_t flags,dnl_linux_stat_t *status);
-/* chmod family updates mode bits; credential-based authorization is pending. */
+/* chmod family preserves inode type bits and enforces owner/root authorization. */
 int dnl_vfs_chmod(uint64_t pid,const char *path,uint32_t mode);
 int dnl_vfs_fchmod(uint64_t pid,int fd,uint32_t mode);
 int dnl_vfs_fchmodat(uint64_t pid,int dirfd,const char *path,uint32_t mode,uint32_t flags);
