@@ -1060,7 +1060,7 @@ static void process_self_test(void) {
     if (vfs_test_result != 0) {
         serial_write("VFS: RAM filesystem self-test stage failed: ");
         serial_u64((uint64_t)(-vfs_test_result));
-        serial_write("\\n");
+        serial_write("\n");
         kernel_test_halt("VFS: RAM filesystem self-test failed");
     }
     serial_write("VFS: RAM filesystem create/read/write/seek/stat/directory/unlink tests passed\n");
