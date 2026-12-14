@@ -120,6 +120,54 @@ static int alloc_block(dnl_ext2_fs_t*f,uint32_t*out){
  return -28;
 }
 
+/* Return a data block to its group's bitmap and restore both free-block
+ * counters. Reserved blocks are never freed by callers. */
+static int free_block(dnl_ext2_fs_t*f,uint32_t block){
+ if(!f||block<=f->first_data_block||block>=f->blocks_count)return -22;
+ uint32_t relative=block-f->first_data_block;
+ uint32_t group=relative/f->blocks_per_group,bit=relative%f->blocks_per_group;
+ if(group>=f->groups_count||bit>=f->block_size*8u)return -22;
+ uint64_t gd=(uint64_t)(f->first_data_block+1u)*f->block_size+(uint64_t)group*32u;
+ uint8_t desc[32];if(read_bytes(f,gd,desc,sizeof(desc))!=0)return -5;
+ uint32_t bitmap=rd32(desc);if(!bitmap||read_block(f,bitmap,bitmap_io)!=0)return -5;
+ uint8_t mask=(uint8_t)(1u<<(bit&7u));
+ if(!(bitmap_io[bit>>3]&mask))return -5;
+ bitmap_io[bit>>3]&=(uint8_t)~mask;
+ if(write_bytes(f,(uint64_t)bitmap*f->block_size,bitmap_io,f->block_size)!=0)return -5;
+ uint16_t free_count=rd16(desc+12);if(free_count==0xffffu)return -5;
+ uint8_t raw[4];wr16(raw,(uint16_t)(free_count+1u));
+ if(write_bytes(f,gd+12,raw,2)!=0)return -5;
+ if(read_bytes(f,1024u+12u,raw,4)!=0)return -5;
+ uint32_t total=rd32(raw);if(total==0xffffffffu)return -5;
+ wr32(raw,total+1u);return write_bytes(f,1024u+12u,raw,4);
+}
+
+/* Release all storage for a regular file and set its length to zero. Files
+ * using double/triple-indirect trees are rejected until those trees can be
+ * walked and reclaimed safely. */
+int dnl_ext2_truncate(dnl_ext2_fs_t*f,dnl_ext2_inode_t*in,uint32_t ino,uint32_t size){
+ if(!dnl_ext2_writable(f))return -30;
+ if(!in||(in->mode&EXT2_S_IFMT)!=0x8000u||size!=0)return -22;
+ if(in->block[13]||in->block[14])return -95;
+ for(unsigned i=0;i<12;i++)if(in->block[i]){
+  if(free_block(f,in->block[i])!=0)return -5;
+  in->block[i]=0;
+ }
+ if(in->block[12]){
+  uint32_t table=in->block[12];
+  if(read_block(f,table,io)!=0)return -5;
+  for(uint32_t i=0;i<f->block_size/4u;i++){
+   uint32_t block=rd32(io+i*4u);
+   if(block&&free_block(f,block)!=0)return -5;
+  }
+  if(free_block(f,table)!=0)return -5;
+  in->block[12]=0;
+ }
+ in->size=0;in->blocks=0;
+ if(inode_store(f,ino,in)!=0)return -5;
+ return dnl_block_flush(f->device)==0?0:-5;
+}
+
 /* Add a block to an inode. This implementation supports ext2 direct and
  * single-indirect addressing; it refuses double/triple-indirect growth rather
  * than corrupting pointer tables it cannot yet manage. */
