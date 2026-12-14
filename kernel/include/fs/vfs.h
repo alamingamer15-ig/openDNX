@@ -2,6 +2,7 @@
 #define DNL_FS_VFS_H
 #include <stddef.h>
 #include <stdint.h>
+#include "fs/ext2.h"
 #define DNL_VFS_O_RDONLY 0
 #define DNL_VFS_O_WRONLY 1
 #define DNL_VFS_O_RDWR 2
@@ -23,6 +24,7 @@ typedef struct {
  int64_t __reserved[3];
 } dnl_linux_stat_t;
 int dnl_vfs_init(void);
+int dnl_vfs_mount_ext2(dnl_ext2_fs_t *filesystem);
 int dnl_vfs_process_init(uint64_t pid);
 void dnl_vfs_process_close_all(uint64_t pid);
 void dnl_vfs_close_on_exec(uint64_t pid);
