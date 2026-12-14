@@ -25,6 +25,7 @@ typedef struct {
 int dnl_vfs_init(void);
 int dnl_vfs_process_init(uint64_t pid);
 void dnl_vfs_process_close_all(uint64_t pid);
+void dnl_vfs_close_on_exec(uint64_t pid);
 int dnl_vfs_self_test(void);
 int64_t dnl_vfs_open(uint64_t pid,const char *path,uint32_t flags,uint32_t mode);
 int64_t dnl_vfs_openat(uint64_t pid,int dirfd,const char *path,uint32_t flags,uint32_t mode);
