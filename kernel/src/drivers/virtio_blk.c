@@ -14,7 +14,7 @@
 #define VIRTIO_DESC_WRITE 2u
 #define VIRTIO_BLK_T_IN 0u
 #define VIRTIO_BLK_T_OUT 1u
-#define VIRTIO_QUEUE_MAX 128u
+#define VIRTIO_QUEUE_MAX 256u
 #define VIRTIO_DMA_MASK 0xffffffffull
 #define VIRTIO_TIMEOUT 10000000u
 
@@ -67,6 +67,9 @@ static inline uint32_t inl(uint16_t p) {
     uint32_t v;
     __asm__ volatile("inl %1,%0" : "=a"(v) : "Nd"(p));
     return v;
+}
+static inline void outl(uint16_t p, uint32_t v) {
+    __asm__ volatile("outl %0,%1" :: "a"(v), "Nd"(p));
 }
 static inline uint16_t inw(uint16_t p) {
     uint16_t v;
@@ -185,14 +188,14 @@ int dnl_virtio_blk_init(void) {
         fail_device();
         return -1;
     }
-    queue_memory = dnl_dma_alloc_coherent(8192u, 4096u,
+    queue_memory = dnl_dma_alloc_coherent(12288u, 4096u,
                                            VIRTIO_DMA_MASK, &queue_dma);
     if (!queue_memory || (queue_dma >> 12) > 0xffffffffu) {
         fail_device();
         return -1;
     }
     desc = (virtq_desc_t *)queue_memory;
-    avail = (virtq_avail_t *)((uint8_t *)queue_memory + 2048u);
+    avail = (virtq_avail_t *)((uint8_t *)queue_memory + 8192u);
     used = (virtq_used_t *)((uint8_t *)queue_memory + 4096u);
     if (dnl_dma_map_single(&request_header, sizeof(request_header),
             VIRTIO_DMA_MASK, DNL_DMA_TO_DEVICE, &header_dma) != 0 ||
