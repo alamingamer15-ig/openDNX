@@ -243,7 +243,7 @@ int64_t dnl_ext2_write(dnl_ext2_fs_t*f,dnl_ext2_inode_t*in,uint32_t ino,uint64_t
   done+=take;
  }
  if(end>in->size)in->size=(uint32_t)end;
- in->mtime=in->ctime;
+ /* Timestamp updates are deferred until the kernel exposes a wall-clock API. */
  if(inode_store(f,ino,in)!=0)return done?(int64_t)done:-5;
  if(dnl_block_flush(f->device)!=0)return done?(int64_t)done:-5;
  return (int64_t)done;
