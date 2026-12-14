@@ -1045,6 +1045,14 @@ static void process_self_test(void) {
             dnl_vfs_close(1, (int)disk_fd) != 0 ||
             dnl_vfs_chmod(1, "/readme.txt", original_mode) != 0)
             kernel_test_halt("ext2: fixture restoration failed");
+        int64_t unlink_fd = dnl_vfs_open(1, "/vfs-unlink-test.txt",
+            DNL_VFS_O_CREAT | DNL_VFS_O_EXCL | DNL_VFS_O_WRONLY, 0600u);
+        if (unlink_fd < 3 ||
+            dnl_vfs_write(1, (int)unlink_fd, "temporary", 9u) != 9 ||
+            dnl_vfs_close(1, (int)unlink_fd) != 0 ||
+            dnl_vfs_unlink(1, "/vfs-unlink-test.txt") != 0 ||
+            dnl_vfs_stat(1, "/vfs-unlink-test.txt", &disk_status) != -2)
+            kernel_test_halt("ext2: unlink and inode reclamation failed");
         serial_write("[ext2] VFS file creation + reboot-persistence sentinel passed\n");
         serial_write("[ext2] VFS allocated file growth + chmod smoke test passed\n");
     }
