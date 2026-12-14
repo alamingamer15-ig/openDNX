@@ -20,6 +20,36 @@ dnl_x86_64_enter_user_mode:
     iretq
 .size dnl_x86_64_enter_user_mode, .-dnl_x86_64_enter_user_mode
 
+
+.global dnl_x86_64_enter_user_context
+.type dnl_x86_64_enter_user_context, @function
+dnl_x86_64_enter_user_context:
+    cli
+    cld
+    movq %rdi, %rax
+    movw $0x1b, %dx
+    movw %dx, %ds
+    movw %dx, %es
+    movq 0(%rax), %r11
+    movq 8(%rax), %rcx
+    movq 24(%rax), %rdi
+    movq 32(%rax), %rsi
+    movq 40(%rax), %rdx
+    movq 48(%rax), %r10
+    movq 56(%rax), %r8
+    movq 64(%rax), %r9
+    movq 72(%rax), %rbx
+    movq 80(%rax), %rbp
+    movq 88(%rax), %r12
+    movq 96(%rax), %r13
+    movq 104(%rax), %r14
+    movq 112(%rax), %r15
+    movq 120(%rax), %rsp
+    swapgs
+    movq 16(%rax), %rax
+    sysretq
+.size dnl_x86_64_enter_user_context, .-dnl_x86_64_enter_user_context
+
 .section .rodata.user_test,"a"
 .balign 16
 .global dnl_user_test_start
