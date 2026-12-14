@@ -394,6 +394,88 @@ int dnl_ext2_create(dnl_ext2_fs_t*f,const char*path,uint16_t mode,
  *out_ino=ino;return 0;
 }
 
+/* Create a one-block ext2 directory with valid '.' and '..' entries.
+ * Parent link counts are updated because each new directory contributes one
+ * additional link to its parent. */
+int dnl_ext2_mkdir(dnl_ext2_fs_t*f,const char*path,uint16_t mode,
+                   uint32_t uid,uint32_t gid,uint32_t*out_ino){
+ if(!dnl_ext2_writable(f)||!path||!out_ino)return -30;
+ size_t len=0;while(path[len]){if(++len>255u)return -36;}
+ if(!len||path[0]!='/')return -22;
+ char parent_path_buf[256],name[256];size_t split=len;
+ while(split&&path[split-1]!='/')split--;
+ size_t nl=len-split;if(!nl||nl>DNL_EXT2_NAME_MAX)return -22;
+ for(size_t i=0;i<nl;i++)name[i]=path[split+i];name[nl]=0;
+ if(split<=1){parent_path_buf[0]='/';parent_path_buf[1]=0;}
+ else{for(size_t i=0;i<split-1;i++)parent_path_buf[i]=path[i];parent_path_buf[split-1]=0;}
+ dnl_ext2_inode_t parent;uint32_t parent_ino;
+ if(dnl_ext2_lookup(f,parent_path_buf,&parent,&parent_ino)!=0||
+    (parent.mode&EXT2_S_IFMT)!=EXT2_S_IFDIR)return -20;
+ uint32_t existing;if(dir_find(f,&parent,name,&existing)==0)return -17;
+ uint32_t ino,block;int r=alloc_inode(f,&ino);if(r)return r;
+ r=alloc_block(f,&block);if(r){(void)free_inode(f,ino);return r;}
+ zero(dir_io,f->block_size);
+ wr32(dir_io,ino);wr16(dir_io+4,12u);dir_io[6]=1u;dir_io[7]=2u;dir_io[8]='.';
+ wr32(dir_io+12,parent_ino);wr16(dir_io+16,(uint16_t)(f->block_size-12u));
+ dir_io[18]=2u;dir_io[19]=2u;dir_io[20]='.';dir_io[21]='.';
+ if(write_bytes(f,(uint64_t)block*f->block_size,dir_io,f->block_size)!=0){
+  (void)free_block(f,block);(void)free_inode(f,ino);return -5;
+ }
+ dnl_ext2_inode_t in;zero(&in,sizeof(in));
+ in.mode=(uint16_t)(EXT2_S_IFDIR|(mode&07777u));in.uid=uid;in.gid=gid;
+ in.links=2u;in.size=f->block_size;in.blocks=f->block_size/512u;in.block[0]=block;
+ if(inode_store(f,ino,&in)!=0){(void)free_block(f,block);(void)free_inode(f,ino);return -5;}
+ r=dir_insert(f,&parent,parent_ino,name,ino,2u);
+ if(r){(void)free_block(f,block);(void)free_inode(f,ino);return r;}
+ parent.links++;
+ if(inode_store(f,parent_ino,&parent)!=0)return -5;
+ if(dnl_block_flush(f->device)!=0)return -5;
+ *out_ino=ino;return 0;
+}
+
+/* A directory is removable only when it contains no live entries other than
+ * '.' and '..'. This conservative implementation reclaims single-block
+ * directories and rejects larger block trees instead of leaking storage. */
+int dnl_ext2_rmdir(dnl_ext2_fs_t*f,const char*path){
+ if(!dnl_ext2_writable(f)||!path||path[0]!='/')return -30;
+ size_t len=0;while(path[len]){if(++len>255u)return -36;}
+ char parent_path_buf[256],name[256];size_t split=len;
+ while(split&&path[split-1]!='/')split--;
+ size_t nl=len-split;if(!nl||nl>DNL_EXT2_NAME_MAX)return -22;
+ for(size_t i=0;i<nl;i++)name[i]=path[split+i];name[nl]=0;
+ if(split<=1){parent_path_buf[0]='/';parent_path_buf[1]=0;}
+ else{for(size_t i=0;i<split-1;i++)parent_path_buf[i]=path[i];parent_path_buf[split-1]=0;}
+ dnl_ext2_inode_t parent,dir;uint32_t parent_ino,ino;
+ if(dnl_ext2_lookup(f,parent_path_buf,&parent,&parent_ino)!=0||
+    dir_find(f,&parent,name,&ino)!=0||inode_read(f,ino,&dir)!=0)return -2;
+ if((dir.mode&EXT2_S_IFMT)!=EXT2_S_IFDIR)return -20;
+ if(dir.block[1]||dir.block[2]||dir.block[3]||dir.block[4]||
+    dir.block[5]||dir.block[6]||dir.block[7]||dir.block[8]||
+    dir.block[9]||dir.block[10]||dir.block[11]||dir.block[12]||
+    dir.block[13]||dir.block[14])return -95;
+ if(!dir.block[0])return -5;
+ if(read_block(f,dir.block[0],dir_io)!=0)return -5;
+ uint32_t pos=0;
+ while(pos+8u<=f->block_size){
+  uint8_t*p=dir_io+pos;uint32_t child=rd32(p);uint16_t rec=rd16(p+4);
+  uint8_t nlen=(f->feature_incompat&EXT2_FEATURE_INCOMPAT_FILETYPE)?p[6]:(uint8_t)rd16(p+6);
+  if(rec<8u||(rec&3u)||pos+rec>f->block_size||nlen>rec-8u)return -5;
+  if(child){
+   int dot=nlen==1u&&p[8]=='.';
+   int dotdot=nlen==2u&&p[8]=='.'&&p[9]=='.';
+   if(!dot&&!dotdot)return -39;
+  }
+  pos+=rec;
+ }
+ if(dir_remove(f,&parent,parent_ino,name,ino)!=0)return -5;
+ if(parent.links)parent.links--;
+ if(inode_store(f,parent_ino,&parent)!=0)return -5;
+ if(free_block(f,dir.block[0])!=0)return -5;
+ dir.block[0]=0;dir.size=0;dir.blocks=0;dir.links=0;dir.dtime=1u;
+ if(inode_store(f,ino,&dir)!=0||free_inode(f,ino)!=0)return -5;
+ return dnl_block_flush(f->device)==0?0:-5;
+}
+
 int dnl_ext2_lookup(dnl_ext2_fs_t*f,const char*path,dnl_ext2_inode_t*out,uint32_t*number){
  if(!f||!f->mounted||!path||!out)return -1;uint32_t ino=2;dnl_ext2_inode_t cur;if(inode_read(f,ino,&cur)!=0)return -1;
  const char*s=path;while(*s=='/')s++;while(*s){char part[256];size_t n=0;while(s[n]&&s[n]!='/'){if(n>=255)return -1;part[n]=s[n];n++;}part[n]=0;s+=n;while(*s=='/')s++;if(!n)break;if(n==1&&part[0]=='.')continue;if(n==2&&part[0]=='.'&&part[1]=='.'){uint32_t parent;if(dir_find(f,&cur,"..",&parent)!=0||inode_read(f,parent,&cur)!=0)return -1;ino=parent;continue;}uint32_t child;if(dir_find(f,&cur,part,&child)!=0||inode_read(f,child,&cur)!=0)return -1;ino=child;}
