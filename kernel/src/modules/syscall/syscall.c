@@ -2,6 +2,7 @@
 #include "abi/linux_x86_64_syscalls.h"
 #include "mm/uaccess.h"
 #include "mm/vmm.h"
+#include "mm/pmm.h"
 #include "proc/process.h"
 #include "sched/task.h"
 #include "arch/x86_64/pit.h"
