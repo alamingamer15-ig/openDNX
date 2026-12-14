@@ -121,6 +121,7 @@ static int ext2_check_search(proc_fds_t*p,const char*path){
   if(dnl_ext2_lookup(disk_fs,prefix,&next,&ino)!=0)return -2;
   current=next;
  }
+ if(path[slen(path)-1]=='/'&&(current.mode&0xf000u)!=0x4000u)return -20;
  if((current.mode&0xf000u)==0x4000u&&
     !mode_allows(p->uid,p->gid,current.uid,current.gid,current.mode,1u))return -13;
  return 0;
