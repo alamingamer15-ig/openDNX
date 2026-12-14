@@ -35,6 +35,7 @@
 #include "drivers/ata_pio.h"
 #include "drivers/virtio_blk.h"
 #include "fs/ext2.h"
+#include "fs/partition.h"
 #include "drivers/serial/uart16550.h"
 #include "drivers/input/ps2_keyboard.h"
 #include "compat/linux/interrupt.h"
@@ -1706,28 +1707,52 @@ _Noreturn void kernel_main(const dnl_boot_info_t *info) {
         disk = dnl_virtio_blk_device();
         serial_write("[VirtIO-blk] transitional PCI block device online: ");
         serial_u64(disk ? disk->block_count : 0);
-        serial_write(" sectors\\n");
+        serial_write(" sectors (512-byte)\\n");
     } else {
         serial_write("[VirtIO-blk] unavailable; trying legacy ATA fallback\\n");
         if (dnl_ata_primary_init() == 0)
             disk = dnl_ata_primary_device();
     }
     if (disk) {
-        serial_write("[block] selected disk: ");
-        serial_u64(disk ? disk->block_count : 0);
-        serial_write(" sectors (512-byte), writable block device online\n");
-        if (disk && dnl_ext2_mount(&root_ext2, disk) == 0) {
+        dnl_partition_list_t partitions;
+        int partition_total = dnl_partition_scan(disk, &partitions);
+        serial_write("[partition] discovered entries: ");
+        serial_u64(partition_total > 0 ? (uint64_t)partition_total : 0);
+        serial_write("\\n");
+        int mounted = 0;
+        for (uint32_t i = 0; partition_total > 0 &&
+             i < partitions.count && !mounted; ++i) {
+            dnl_block_device_t partition_device;
+            if (dnl_partition_device_init(disk, &partitions, i,
+                                          &partition_device) != 0)
+                continue;
+            if (dnl_ext2_mount(&root_ext2, &partition_device) == 0) {
+                dnl_ext2_inode_t root_inode;
+                uint32_t root_ino = 0;
+                if (dnl_ext2_lookup(&root_ext2, "/", &root_inode,
+                                    &root_ino) == 0) {
+                    mounted = 1;
+                    serial_write("[ext2] partition mounted; root inode lookup passed\\n");
+                }
+            }
+        }
+        if (!mounted && dnl_ext2_mount(&root_ext2, disk) == 0) {
             dnl_ext2_inode_t root_inode;
             uint32_t root_ino = 0;
-            if (dnl_ext2_lookup(&root_ext2, "/", &root_inode, &root_ino) == 0)
-                serial_write("[ext2] root filesystem mounted read-only; inode lookup passed\n");
-            else
-                serial_write("[ext2] superblock mounted but root inode lookup failed\n");
+            if (dnl_ext2_lookup(&root_ext2, "/", &root_inode,
+                                &root_ino) == 0) {
+                mounted = 1;
+                serial_write("[ext2] whole-disk filesystem mounted\\n");
+            }
+        }
+        if (mounted) {
+            if (dnl_vfs_init() == 0 && dnl_vfs_mount_ext2(&root_ext2) == 0)
+                serial_write("[VFS] ext2 root backend attached\\n");
         } else {
-            serial_write("[ext2] no supported ext2 filesystem found on primary master\n");
+            serial_write("[ext2] no supported ext2 filesystem found\\n");
         }
     } else {
-        serial_write("[ATA] primary master unavailable; continuing without disk\n");
+        serial_write("[block] no supported block device; continuing without disk\\n");
     }
     pci_driver_self_test();
     irq_registration_self_test();
