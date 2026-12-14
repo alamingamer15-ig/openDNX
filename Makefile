@@ -34,11 +34,11 @@ busybox: $(BUSYBOX)
 init: $(INIT_ELF)
 userspace: $(BUSYBOX) $(INIT_ELF)
 $(BUSYBOX): scripts/build-busybox.sh
-\tbash scripts/build-busybox.sh
+	bash scripts/build-busybox.sh
 $(INIT_ELF): userspace/init.S
-\t@mkdir -p $(BUILD_DIR)
-\t$(CC) -nostdlib -static -no-pie -Wl,-Ttext-segment=0x100000000 -Wl,--build-id=none -o $@ $<
-\t@readelf -h $@ | grep -q 'Type:.*EXEC'
+	@mkdir -p $(BUILD_DIR)
+	$(CC) -nostdlib -static -no-pie -Wl,-Ttext-segment=0x100000000 -Wl,--build-id=none -o $@ $<
+	@readelf -h $@ | grep -q 'Type:.*EXEC'
 $(KERNEL): $(OBJECTS) kernel/linker/x86_64.ld
 	$(LD) -nostdlib -static -z max-page-size=0x1000 -T kernel/linker/x86_64.ld --build-id=none -o $@ $(OBJECTS)
 	@file $@
