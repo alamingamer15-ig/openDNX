@@ -32,6 +32,8 @@
 #include "sync/spinlock.h"
 #include "sync/rwlock.h"
 #include "fs/vfs.h"
+#include "drivers/ata_pio.h"
+#include "fs/ext2.h"
 #include "drivers/serial/uart16550.h"
 #include "drivers/input/ps2_keyboard.h"
 #include "compat/linux/interrupt.h"
@@ -43,6 +45,7 @@
 static _Noreturn void kernel_test_halt(const char *reason);
 static void serial_write(const char *text);
 static void screen_console_char(char value);
+static dnl_ext2_fs_t root_ext2;
 
 static void linux_module_inspector_self_test(void) {
     dnl_linux_module_info_t info;
@@ -1653,6 +1656,24 @@ _Noreturn void kernel_main(const dnl_boot_info_t *info) {
     serial_write("[PCI] discovered devices: ");
     serial_u64(dnl_pci_device_count());
     serial_write("\n");
+    if (dnl_ata_primary_init() == 0) {
+        dnl_block_device_t *disk = dnl_ata_primary_device();
+        serial_write("[ATA] primary master: ");
+        serial_u64(disk ? disk->block_count : 0);
+        serial_write(" sectors (512-byte), writable block device online\n");
+        if (disk && dnl_ext2_mount(&root_ext2, disk) == 0) {
+            dnl_ext2_inode_t root_inode;
+            uint32_t root_ino = 0;
+            if (dnl_ext2_lookup(&root_ext2, "/", &root_inode, &root_ino) == 0)
+                serial_write("[ext2] root filesystem mounted read-only; inode lookup passed\n");
+            else
+                serial_write("[ext2] superblock mounted but root inode lookup failed\n");
+        } else {
+            serial_write("[ext2] no supported ext2 filesystem found on primary master\n");
+        }
+    } else {
+        serial_write("[ATA] primary master unavailable; continuing without disk\n");
+    }
     pci_driver_self_test();
     irq_registration_self_test();
     serial_write("[IRQ] probing local APIC\n");
