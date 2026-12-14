@@ -10,6 +10,7 @@
 #define DNL_VFS_O_TRUNC 0x200
 #define DNL_VFS_O_APPEND 0x400
 #define DNL_VFS_O_DIRECTORY 0x10000
+#define DNL_VFS_O_NONBLOCK 0x800
 #define DNL_VFS_O_CLOEXEC 0x80000
 typedef struct {
  uint64_t st_dev, st_ino, st_nlink;
@@ -26,6 +27,9 @@ int dnl_vfs_process_init(uint64_t pid);
 void dnl_vfs_process_close_all(uint64_t pid);
 int dnl_vfs_self_test(void);
 int64_t dnl_vfs_open(uint64_t pid,const char *path,uint32_t flags,uint32_t mode);
+int64_t dnl_vfs_openat(uint64_t pid,int dirfd,const char *path,uint32_t flags,uint32_t mode);
+int dnl_vfs_pipe2(uint64_t pid,uint32_t flags,int descriptors[2]);
+int dnl_vfs_process_clone(uint64_t parent_pid,uint64_t child_pid);
 int dnl_vfs_close(uint64_t pid,int fd);
 int64_t dnl_vfs_read(uint64_t pid,int fd,void *buffer,size_t count);
 int64_t dnl_vfs_write(uint64_t pid,int fd,const void *buffer,size_t count);
