@@ -62,9 +62,28 @@ static int tlb_shootdown(uint64_t root_physical, uint64_t address,
 
     const uint64_t mask = cpu_local_online_mask();
     const uint32_t self = cpu_local_current_id();
-    uint64_t targets = mask & ~(1ull << self);
-    if (!targets)
-        return 0;
+    uint64_t targets = 0;
+    const uint64_t kernel_root = (uint64_t)(uintptr_t)root_table;
+    if (root_physical == kernel_root) {
+        targets = mask;
+    } else {
+        for (uint32_t cpu = 0; cpu < DNL_MAX_CPUS; ++cpu) {
+            if (!(mask & (1ull << cpu))) continue;
+            dnl_address_space_t *active =
+                __atomic_load_n(&active_spaces[cpu], __ATOMIC_ACQUIRE);
+            if (active && __atomic_load_n(&active->root_physical, __ATOMIC_ACQUIRE) == root_physical)
+                targets |= 1ull << cpu;
+        }
+    }
+    if (self < DNL_MAX_CPUS && (targets & (1ull << self))) {
+        if (full_flush) {
+            __asm__ volatile("mov %%cr3, %%rax; mov %%rax, %%cr3" ::: "rax", "memory");
+        } else {
+            __asm__ volatile("invlpg (%0)" : : "r"(address) : "memory");
+        }
+    }
+    targets &= ~(1ull << self);
+    if (!targets) return 0;
     if (!lapic_is_available())
         return -1;
 
@@ -735,6 +754,81 @@ void vmm_activate_kernel(void) {
 }
 
 
+
+
+int vmm_address_space_clone(const dnl_address_space_t *source,
+                            dnl_address_space_t *destination) {
+    if (!source || !destination || source == destination ||
+        !__atomic_load_n(&source->root_physical, __ATOMIC_ACQUIRE))
+        return -1;
+    if (vmm_address_space_create(destination) != 0)
+        return -1;
+    for (uint32_t i = 0; i < source->region_count; ++i) {
+        const dnl_vm_region_t *r = &source->regions[i];
+        if (vmm_address_space_add_region(destination, r->start,
+                r->end - r->start, r->flags) != 0) {
+            vmm_address_space_destroy(destination);
+            return -1;
+        }
+    }
+    const uint64_t source_root_physical =
+        __atomic_load_n(&source->root_physical, __ATOMIC_ACQUIRE);
+    const uint64_t destination_root_physical =
+        __atomic_load_n(&destination->root_physical, __ATOMIC_ACQUIRE);
+    uint64_t *source_root = (uint64_t *)(uintptr_t)source_root_physical;
+    uint64_t *source_pdpt =
+        (uint64_t *)(uintptr_t)(source_root[0] & PAGE_MASK);
+    for (uint32_t i = USER_SHARED_PDPT_ENTRIES; i < 512; ++i) {
+        if (!(source_pdpt[i] & PAGE_PRESENT)) continue;
+        if (source_pdpt[i] & PAGE_LARGE) {
+            vmm_address_space_destroy(destination);
+            return -1;
+        }
+        uint64_t *pd = (uint64_t *)(uintptr_t)(source_pdpt[i] & PAGE_MASK);
+        for (uint32_t j = 0; j < 512; ++j) {
+            if (!(pd[j] & PAGE_PRESENT)) continue;
+            if (pd[j] & PAGE_LARGE) {
+                vmm_address_space_destroy(destination);
+                return -1;
+            }
+            uint64_t *pt = (uint64_t *)(uintptr_t)(pd[j] & PAGE_MASK);
+            for (uint32_t k = 0; k < 512; ++k) {
+                const uint64_t entry = pt[k];
+                if ((entry & (PAGE_PRESENT | PAGE_USER)) !=
+                    (PAGE_PRESENT | PAGE_USER))
+                    continue;
+                const uint64_t virtual_address =
+                    ((uint64_t)i << 30) | ((uint64_t)j << 21) |
+                    ((uint64_t)k << 12);
+                if (virtual_address < DNL_USER_VIRTUAL_BASE ||
+                    virtual_address >= DNL_USER_VIRTUAL_LIMIT)
+                    continue;
+                const uint64_t physical = pmm_alloc_page();
+                if (!physical) {
+                    vmm_address_space_destroy(destination);
+                    return -1;
+                }
+                volatile uint64_t *to = (volatile uint64_t *)(uintptr_t)physical;
+                volatile const uint64_t *from =
+                    (volatile const uint64_t *)(uintptr_t)(entry & PAGE_MASK);
+                for (uint32_t word = 0; word < 512; ++word)
+                    to[word] = from[word];
+                uint64_t flags = DNL_VM_PRESENT | DNL_VM_USER | DNL_VM_OWNED;
+                if (entry & PAGE_WRITABLE) flags |= DNL_VM_WRITABLE;
+                if (entry & PAGE_NOCACHE) flags |= DNL_VM_NOCACHE;
+                if (!nx_enabled || !(entry & PAGE_NX)) flags |= DNL_VM_EXECUTABLE;
+                if (map_page_root((uint64_t *)(uintptr_t)destination_root_physical,
+                        destination_root_physical, virtual_address, physical,
+                        flags, 1) != 0) {
+                    (void)pmm_free_page(physical);
+                    vmm_address_space_destroy(destination);
+                    return -1;
+                }
+            }
+        }
+    }
+    return 0;
+}
 
 int vmm_address_space_protect_page(dnl_address_space_t *space, uint64_t va, uint64_t flags) {
     if (!space || (va & 0xfffu) || va < DNL_USER_VIRTUAL_BASE ||
