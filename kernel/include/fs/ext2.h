@@ -18,6 +18,7 @@ typedef struct {
  uint32_t generation,file_acl,dir_acl,faddr;
 } dnl_ext2_inode_t;
 int dnl_ext2_mount(dnl_ext2_fs_t *fs,dnl_block_device_t *device);
+int dnl_ext2_create(dnl_ext2_fs_t *fs,const char *path,uint16_t mode,uint32_t uid,uint32_t gid,uint32_t *inode_number);
 int dnl_ext2_lookup(dnl_ext2_fs_t *fs,const char *path,dnl_ext2_inode_t *inode,uint32_t *inode_number);
 int64_t dnl_ext2_read(dnl_ext2_fs_t *fs,const dnl_ext2_inode_t *inode,uint64_t offset,void *buffer,size_t count);
 int dnl_ext2_writable(dnl_ext2_fs_t *fs);
