@@ -89,7 +89,7 @@ $(DISK_IMAGE): $(BUSYBOX) $(INIT_ELF)
 	@command -v mke2fs >/dev/null || { echo 'mke2fs is required (install e2fsprogs).' >&2; exit 1; }
 	@mkdir -p $(BUILD_DIR)
 	truncate -s 64M $@
-	mke2fs -q -F -t ext2 -b 1024 -I 128 -O filetype,sparse_super,large_file $@
+	mke2fs -q -F -t ext2 -b 4096 -I 128 -O filetype,sparse_super,large_file $@
 	printf "openDNX ext2 VFS test\n" > $(BUILD_DIR)/ext2-fixture.txt
 	debugfs -w -R "write $(BUILD_DIR)/ext2-fixture.txt /readme.txt" $@ >/dev/null 2>&1
 run: $(ISO) $(DISK_IMAGE)
