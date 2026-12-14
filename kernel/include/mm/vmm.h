@@ -48,6 +48,10 @@ int vmm_address_space_map_page(dnl_address_space_t *space,
                                uint64_t physical_address, uint64_t flags);
 int vmm_address_space_unmap_page(dnl_address_space_t *space,
                                  uint64_t virtual_address);
+int vmm_address_space_protect_page(dnl_address_space_t *space, uint64_t virtual_address, uint64_t flags);
+int vmm_address_space_remove_region(dnl_address_space_t *space, uint64_t start, uint64_t length);
+int vmm_address_space_resize_region(dnl_address_space_t *space, uint64_t start, uint64_t old_length, uint64_t new_length, uint64_t flags);
+int vmm_address_space_protect_region(dnl_address_space_t *space, uint64_t start, uint64_t length, uint64_t flags);
 uint64_t vmm_address_space_translate(const dnl_address_space_t *space,
                                      uint64_t virtual_address);
 int vmm_user_range_valid(const dnl_address_space_t *space,
