@@ -3,6 +3,7 @@
 #include "arch/x86_64/user_mode.h"
 #include "arch/x86_64/syscall.h"
 #include "mm/pmm.h"
+#include "mm/heap.h"
 #include "mm/uaccess.h"
 #include "mm/vmm.h"
 #include "sched/task.h"
@@ -740,6 +741,214 @@ int64_t process_wait4(uint64_t parent_pid, int64_t selector, int *status) {
         irq_restore(flags);
     }
     return (int64_t)child_pid;
+}
+
+
+#define DNL_EXEC_VECTOR_MAX 16u
+#define DNL_EXEC_STRING_MAX 256u
+#define DNL_EXEC_STACK_SIZE (4u * DNL_PAGE_SIZE)
+typedef struct {
+    uint32_t count, used;
+    uint16_t offsets[DNL_EXEC_VECTOR_MAX];
+    uint16_t lengths[DNL_EXEC_VECTOR_MAX];
+    char data[4096];
+} exec_vector_t;
+
+static int process_copy_exec_vector(dnl_address_space_t *space,
+                                    uint64_t user_vector,
+                                    exec_vector_t *vector) {
+    vector->count=0;vector->used=0;
+    if(!user_vector)return 0;
+    for(uint32_t i=0;i<DNL_EXEC_VECTOR_MAX;i++){
+        if(user_vector>UINT64_MAX-(uint64_t)i*sizeof(uint64_t))return -14;
+        uint64_t user_string=0;
+        if(copy_from_user(space,&user_string,
+                user_vector+(uint64_t)i*sizeof(uint64_t),sizeof(user_string))!=0)return -14;
+        if(!user_string)return 0;
+        if(vector->used>=sizeof(vector->data))return -7;
+        vector->offsets[i]=(uint16_t)vector->used;
+        uint32_t copied=0;
+        for(;copied<DNL_EXEC_STRING_MAX;copied++){
+            char ch;
+            if(user_string>UINT64_MAX-copied ||
+               copy_from_user(space,&ch,user_string+copied,1)!=0)return -14;
+            if(vector->used>=sizeof(vector->data))return -7;
+            vector->data[vector->used++]=ch;
+            if(!ch)break;
+        }
+        if(copied==DNL_EXEC_STRING_MAX)return -7;
+        vector->lengths[i]=(uint16_t)(copied+1u);
+        vector->count++;
+    }
+    return -7;
+}
+
+static void exec_stack_push(uint8_t *stack,uint64_t *cursor,uint64_t value){
+    *cursor-=sizeof(uint64_t);
+    for(uint32_t i=0;i<8;i++)stack[*cursor+i]=(uint8_t)(value>>(i*8u));
+}
+
+static int process_build_exec_space(dnl_address_space_t *space,
+                                    const uint8_t *image,uint64_t image_size,
+                                    const dnl_elf64_load_segment_t *segments,
+                                    uint32_t segment_count,uint64_t entry,
+                                    const exec_vector_t *argv,
+                                    const exec_vector_t *envp,
+                                    uint64_t *stack_pointer,
+                                    uint64_t *heap_base_out) {
+    if(vmm_address_space_create(space)!=0)return -12;
+    uint64_t image_end=DNL_USER_VIRTUAL_BASE;
+    for(uint32_t i=0;i<segment_count;i++){
+        const dnl_elf64_load_segment_t *seg=&segments[i];
+        if(!seg->memory_size||seg->file_size>seg->memory_size||
+           seg->file_offset>image_size||seg->file_size>image_size-seg->file_offset||
+           seg->virtual_address<DNL_USER_VIRTUAL_BASE||
+           seg->virtual_address>=DNL_USER_VIRTUAL_LIMIT||
+           seg->memory_size>DNL_USER_VIRTUAL_LIMIT-seg->virtual_address){
+            vmm_address_space_destroy(space);return -8;
+        }
+        const uint64_t seg_end=seg->virtual_address+seg->memory_size;
+        if(seg_end>image_end)image_end=seg_end;
+        const uint64_t file_end=seg->virtual_address+seg->file_size;
+        const uint64_t first=seg->virtual_address&~(DNL_PAGE_SIZE-1u);
+        const uint64_t end=(seg_end+DNL_PAGE_SIZE-1u)&~(DNL_PAGE_SIZE-1u);
+        uint64_t file_page_end=(file_end+DNL_PAGE_SIZE-1u)&~(DNL_PAGE_SIZE-1u);
+        if(file_page_end>end)file_page_end=end;
+        for(uint64_t page=first;page<file_page_end;page+=DNL_PAGE_SIZE){
+            uint64_t physical=pmm_alloc_page();
+            if(!physical){vmm_address_space_destroy(space);return -12;}
+            volatile uint64_t *words=(volatile uint64_t *)(uintptr_t)physical;
+            for(uint32_t w=0;w<512;w++)words[w]=0;
+            uint64_t copy_start=page>seg->virtual_address?page:seg->virtual_address;
+            uint64_t page_end=page+DNL_PAGE_SIZE;
+            uint64_t copy_end=page_end<file_end?page_end:file_end;
+            if(copy_start<copy_end){
+                uint64_t source=seg->file_offset+(copy_start-seg->virtual_address);
+                uint8_t *dest=(uint8_t *)(uintptr_t)physical+(copy_start-page);
+                for(uint64_t b=0;b<copy_end-copy_start;b++)dest[b]=image[source+b];
+            }
+            uint64_t flags=DNL_VM_PRESENT|DNL_VM_USER|DNL_VM_OWNED;
+            if(seg->flags&DNL_ELF64_PF_W)flags|=DNL_VM_WRITABLE;
+            if(seg->flags&DNL_ELF64_PF_X)flags|=DNL_VM_EXECUTABLE;
+            if(vmm_address_space_map_page(space,page,physical,flags)!=0){
+                (void)pmm_free_page(physical);vmm_address_space_destroy(space);return -12;
+            }
+        }
+        if(file_page_end<end){
+            uint64_t flags=DNL_VM_USER|DNL_VM_DEMAND_ZERO;
+            if(seg->flags&DNL_ELF64_PF_W)flags|=DNL_VM_WRITABLE;
+            if(seg->flags&DNL_ELF64_PF_X)flags|=DNL_VM_EXECUTABLE;
+            if(vmm_address_space_add_region(space,file_page_end,
+                    end-file_page_end,flags)!=0){vmm_address_space_destroy(space);return -8;}
+        }
+    }
+    const uint64_t stack_top=DNL_USER_VIRTUAL_LIMIT-0x10000ull;
+    const uint64_t stack_bottom=stack_top-DNL_EXEC_STACK_SIZE;
+    if(image_end>UINT64_MAX-(DNL_PAGE_SIZE-1u)){vmm_address_space_destroy(space);return -8;}
+    const uint64_t heap_base=(image_end+DNL_PAGE_SIZE-1u)&~(DNL_PAGE_SIZE-1u);
+    if(heap_base>=stack_bottom){vmm_address_space_destroy(space);return -8;}
+    for(uint64_t page=stack_bottom;page<stack_top;page+=DNL_PAGE_SIZE){
+        uint64_t physical=pmm_alloc_page();
+        if(!physical){vmm_address_space_destroy(space);return -12;}
+        volatile uint64_t *words=(volatile uint64_t *)(uintptr_t)physical;
+        for(uint32_t w=0;w<512;w++)words[w]=0;
+        if(vmm_address_space_map_page(space,page,physical,
+            DNL_VM_PRESENT|DNL_VM_USER|DNL_VM_WRITABLE|DNL_VM_OWNED)!=0){
+            (void)pmm_free_page(physical);vmm_address_space_destroy(space);return -12;
+        }
+    }
+    uint8_t *stack=(uint8_t *)kmalloc(DNL_EXEC_STACK_SIZE);
+    if(!stack){vmm_address_space_destroy(space);return -12;}
+    for(uint32_t i=0;i<DNL_EXEC_STACK_SIZE;i++)stack[i]=0;
+    uint64_t argv_user[DNL_EXEC_VECTOR_MAX]={0},envp_user[DNL_EXEC_VECTOR_MAX]={0};
+    uint64_t cursor=DNL_EXEC_STACK_SIZE;
+    for(uint32_t i=argv->count;i>0;i--){
+        uint32_t n=i-1;uint32_t len=argv->lengths[n];cursor-=len;
+        for(uint32_t b=0;b<len;b++)stack[cursor+b]=argv->data[argv->offsets[n]+b];
+        argv_user[n]=stack_bottom+cursor;
+    }
+    for(uint32_t i=envp->count;i>0;i--){
+        uint32_t n=i-1;uint32_t len=envp->lengths[n];cursor-=len;
+        for(uint32_t b=0;b<len;b++)stack[cursor+b]=envp->data[envp->offsets[n]+b];
+        envp_user[n]=stack_bottom+cursor;
+    }
+    const uint64_t target_mod=(8u+8u*(argv->count+envp->count))&15u;
+    uint64_t aligned=(cursor&~15ull)|target_mod;
+    if(aligned>cursor)aligned-=16u;
+    cursor=aligned;
+    exec_stack_push(stack,&cursor,0); /* AT_NULL value */
+    exec_stack_push(stack,&cursor,0); /* AT_NULL */
+    exec_stack_push(stack,&cursor,entry);
+    exec_stack_push(stack,&cursor,9); /* AT_ENTRY */
+    exec_stack_push(stack,&cursor,DNL_PAGE_SIZE);
+    exec_stack_push(stack,&cursor,6); /* AT_PAGESZ */
+    exec_stack_push(stack,&cursor,0);
+    for(uint32_t i=envp->count;i>0;i--)exec_stack_push(stack,&cursor,envp_user[i-1]);
+    exec_stack_push(stack,&cursor,0);
+    for(uint32_t i=argv->count;i>0;i--)exec_stack_push(stack,&cursor,argv_user[i-1]);
+    exec_stack_push(stack,&cursor,argv->count);
+    if(cursor>=DNL_EXEC_STACK_SIZE){(void)kfree(stack);vmm_address_space_destroy(space);return -7;}
+    for(uint32_t page=0;page<4;page++){
+        uint64_t physical=vmm_address_space_translate(space,stack_bottom+(uint64_t)page*DNL_PAGE_SIZE);
+        if(!physical){(void)kfree(stack);vmm_address_space_destroy(space);return -12;}
+        volatile uint8_t *dest=(volatile uint8_t *)(uintptr_t)physical;
+        for(uint32_t b=0;b<DNL_PAGE_SIZE;b++)dest[b]=stack[(uint64_t)page*DNL_PAGE_SIZE+b];
+    }
+    *stack_pointer=stack_bottom+cursor;
+    *heap_base_out=heap_base;
+    (void)kfree(stack);
+    return 0;
+}
+
+int process_exec_elf(dnl_x86_64_syscall_frame_t *frame,
+                     const uint8_t *image,uint64_t image_size,
+                     const dnl_elf64_load_segment_t *segments,
+                     uint32_t segment_count,uint64_t entry,
+                     uint64_t user_argv,uint64_t user_envp) {
+    if(!frame||!image||!segments||!segment_count)return -22;
+    const uint64_t pid=process_current_pid();
+    if(!pid||pid==DNL_PROCESS_KERNEL_PID||process_current_tid()!=pid)return -38;
+    dnl_address_space_t *old_space=process_get_address_space(pid);
+    if(!old_space)return -14;
+    exec_vector_t *argv=(exec_vector_t *)kmalloc(sizeof(exec_vector_t));
+    exec_vector_t *envp=(exec_vector_t *)kmalloc(sizeof(exec_vector_t));
+    if(!argv||!envp){if(argv)(void)kfree(argv);if(envp)(void)kfree(envp);return -12;}
+    int result=process_copy_exec_vector(old_space,user_argv,argv);
+    if(!result)result=process_copy_exec_vector(old_space,user_envp,envp);
+    if(result){(void)kfree(argv);(void)kfree(envp);return result;}
+    dnl_address_space_t replacement={0};
+    uint64_t new_stack=0,new_heap=0;
+    result=process_build_exec_space(&replacement,image,image_size,segments,
+                                    segment_count,entry,argv,envp,
+                                    &new_stack,&new_heap);
+    (void)kfree(argv);(void)kfree(envp);
+    if(result)return result;
+    dnl_thread_terminate_process(pid);
+    const uint64_t irq_flags=irq_save();
+    process_t *process=find_process(pid);
+    if(!process||process->state!=PROCESS_RUNNING){
+        irq_restore(irq_flags);vmm_address_space_destroy(&replacement);return -3;
+    }
+    vmm_activate_kernel();
+    vmm_address_space_destroy(&process->address_space);
+    process->address_space=replacement;
+    replacement.root_physical=0;
+    process->entry=entry;
+    process->user_stack_top=new_stack;
+    process->heap_base=new_heap;
+    process->brk_current=new_heap;
+    process->resume_context=0;
+    if(vmm_address_space_activate(&process->address_space)!=0){
+        irq_restore(irq_flags);
+        for(;;)__asm__ volatile("cli; hlt");
+    }
+    irq_restore(irq_flags);
+    frame->rcx=entry;
+    frame->user_rsp=new_stack;
+    frame->rax=0;
+    frame->r11=0x202ull;
+    dnl_vfs_close_on_exec(pid);
+    return 0;
 }
 
 uint64_t process_brk(uint64_t requested) {
