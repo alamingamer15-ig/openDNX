@@ -4,6 +4,7 @@
 #include "mm/vmm.h"
 #include "mm/pmm.h"
 #include "proc/process.h"
+#include "proc/thread.h"
 #include "sched/task.h"
 #include "arch/x86_64/pit.h"
 #include "fs/vfs.h"
@@ -492,7 +493,7 @@ static int64_t linux_sys_wait4(int64_t selector,uint64_t user_status,
 }
 
 int64_t dnl_x86_64_syscall_dispatch(
-    const dnl_x86_64_syscall_frame_t *frame) {
+    dnl_x86_64_syscall_frame_t *frame) {
     if (!frame)
         return -38; /* -ENOSYS */
 
