@@ -436,9 +436,31 @@ static int64_t linux_sys_delete_module(uint64_t user_name, uint64_t flags) {
 
 
 static int64_t linux_sys_clone(const dnl_x86_64_syscall_frame_t *frame) {
-    /* Process-style clone (fork semantics). Shared-VM thread clone flags are
-       rejected until task-group and TLS lifetime management are available. */
+    if (!frame) return -22;
     const uint64_t flags = frame->rdi;
+    /* CLONE_VM | CLONE_SIGHAND | CLONE_THREAD: a shared-address-space
+       userspace thread. Other optional clone features remain unsupported. */
+    if (flags == (0x100ull | 0x800ull | 0x10000ull)) {
+        const uint64_t stack = frame->rsi;
+        if (frame->rdx || frame->r10 || frame->r8 ||
+            stack < DNL_USER_VIRTUAL_BASE + sizeof(uint64_t) ||
+            stack >= DNL_USER_VIRTUAL_LIMIT)
+            return -22;
+        dnl_address_space_t *space =
+            process_get_address_space(process_current_pid());
+        if (!space || vmm_user_range_valid(space,stack-sizeof(uint64_t),
+                                           sizeof(uint64_t),1) != 0)
+            return -14;
+        dnl_x86_64_syscall_frame_t child = *frame;
+        child.rax = 0;
+        child.user_rsp = stack;
+        uint64_t tid = 0;
+        if (dnl_thread_create_user_context(process_current_pid(),&child,
+                DNL_TASK_PRIORITY_NORMAL,&tid) != 0)
+            return -11;
+        return (int64_t)tid;
+    }
+    /* Process-style clone is fork with an optional SIGCHLD exit signal. */
     if ((flags != 0 && flags != 17u) || frame->rsi || frame->rdx ||
         frame->r10 || frame->r8)
         return -22;
@@ -564,7 +586,10 @@ int64_t dnl_x86_64_syscall_dispatch(
         process_exit_current((int)(frame->rdi & 0xffu));
         __builtin_unreachable();
     case DNL_LINUX_X86_64_NR_EXIT:
-        return -38; /* Per-thread Linux exit semantics are not ready yet. */
+        if (process_current_tid() != process_current_pid())
+            dnl_thread_exit_current((int)(frame->rdi & 0xffu));
+        process_exit_current((int)(frame->rdi & 0xffu));
+        __builtin_unreachable();
     default:
         return -38; /* -ENOSYS */
     }
