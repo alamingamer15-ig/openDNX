@@ -18,7 +18,7 @@
 #define S_IFDIR 0040000u
 typedef struct {
  uint8_t used,type,linked,open_refs;
- uint32_t mode;
+ uint32_t mode,uid,gid;
  uint64_t ino,size;
  int16_t parent,child,next;
  char name[NAME_MAX+1u];
@@ -26,7 +26,7 @@ typedef struct {
 } node_t;
 typedef struct { uint8_t used,refs; uint16_t node; uint32_t flags; uint64_t offset; uint8_t kind,pipe_index,pipe_end,reserved; dnl_ext2_inode_t ext2_inode; uint32_t ext2_number; } file_t;
 typedef struct { uint8_t used,refs; uint16_t reserved; uint32_t readers,writers; uint64_t head,tail; uint8_t data[PIPE_CAPACITY]; } pipe_t;
-typedef struct { uint8_t used; uint64_t pid; uint16_t mask; int16_t fds[FD_MAX]; } proc_fds_t;
+typedef struct { uint8_t used; uint64_t pid; uint16_t mask; uint32_t uid,gid; int16_t fds[FD_MAX]; } proc_fds_t;
 typedef struct __attribute__((packed)) {
  uint64_t ino; int64_t off; uint16_t reclen; uint8_t type; char name[];
 } linux_dirent64_t;
@@ -46,10 +46,19 @@ static void zero(void *p,size_t n){uint8_t *b=p;for(size_t i=0;i<n;i++)b[i]=0;}
 static size_t slen(const char *s){size_t n=0;while(s&&s[n])n++;return n;}
 static int eq(const char *a,const char *b){size_t i=0;while(a[i]&&b[i]&&a[i]==b[i])i++;return a[i]==b[i];}
 static void scopy(char *d,const char *s,size_t n){size_t i=0;while(i<n&&s[i]){d[i]=s[i];i++;}d[i]=0;}
+/* Linux DAC checks choose exactly one permission class: owner, matching
+ * group, or other. Root bypasses read/write checks but still needs an execute
+ * bit to execute a regular file, matching the usual Unix root rule. */
+static int mode_allows(uint32_t uid,uint32_t gid,uint32_t owner,uint32_t group,
+                       uint32_t mode,unsigned requested){
+ if(uid==0u){if(requested&1u)return (mode&0111u)!=0;return 1;}
+ unsigned shift=uid==owner?6u:(gid==group?3u:0u);
+ return (((mode>>shift)&requested)==requested);
+}
 static node_t *node(int i){return i>=0&&(unsigned)i<NODE_MAX&&nodes[i].used?&nodes[i]:0;}
 static proc_fds_t *proc(uint64_t pid){for(unsigned i=0;i<PROC_MAX;i++)if(proc_fds[i].used&&proc_fds[i].pid==pid)return &proc_fds[i];return 0;}
 static int child_find(int parent,const char *name){node_t *p=node(parent);if(!p||p->type!=NODE_DIR)return -20;for(int i=p->child;i>=0;i=nodes[i].next)if(nodes[i].used&&eq(nodes[i].name,name))return i;return -2;}
-static int node_alloc(int parent,const char *name,unsigned type,unsigned mode){for(unsigned i=1;i<NODE_MAX;i++)if(!nodes[i].used){node_t *n=&nodes[i];zero(n,sizeof(*n));n->used=n->linked=1;n->type=type;n->mode=mode&07777u;n->ino=next_ino++;n->parent=(int16_t)parent;n->child=n->next=-1;scopy(n->name,name,NAME_MAX);node_t *p=node(parent);if(!p||p->type!=NODE_DIR){n->used=0;return -20;}n->next=p->child;p->child=(int16_t)i;return (int)i;}return -28;}
+static int node_alloc(int parent,const char *name,unsigned type,unsigned mode){for(unsigned i=1;i<NODE_MAX;i++)if(!nodes[i].used){node_t *n=&nodes[i];zero(n,sizeof(*n));n->used=n->linked=1;n->type=type;n->mode=mode&07777u;n->uid=0;n->gid=0;n->ino=next_ino++;n->parent=(int16_t)parent;n->child=n->next=-1;scopy(n->name,name,NAME_MAX);node_t *p=node(parent);if(!p||p->type!=NODE_DIR){n->used=0;return -20;}n->next=p->child;p->child=(int16_t)i;return (int)i;}return -28;}
 static int resolve(proc_fds_t *p,const char *path){if(!path||!path[0])return -2;int cur=path[0]=='/'?0:0;const char *s=path;while(*s=='/')s++;while(*s){char part[NAME_MAX+1];size_t n=0;while(s[n]&&s[n]!='/'){if(n>=NAME_MAX)return -36;part[n]=s[n];n++;}part[n]=0;s+=n;while(*s=='/')s++;if(n==1&&part[0]=='.')continue;if(n==2&&part[0]=='.'&&part[1]=='.'){node_t *x=node(cur);if(x&&x->parent>=0)cur=x->parent;continue;}node_t *x=node(cur);if(!x||x->type!=NODE_DIR)return -20;cur=child_find(cur,part);if(cur<0)return cur;}if(path[slen(path)-1]=='/'&&node(cur)->type!=NODE_DIR)return -20;(void)p;return cur;}
 /* Resolve relative paths from an already-validated directory descriptor.
  * This is a lexical walk through the current VFS namespace; mount crossing
@@ -81,9 +90,9 @@ static int create_node_at(proc_fds_t *p,int base,const char *path,unsigned type,
  else{tmp[split-1]=0;parent=resolve_from(p,path[0]=='/'?0:base,tmp);if(parent<0)return parent;}
  node_t *pn=node(parent);if(!pn)return -2;if(pn->type!=NODE_DIR)return -20;
  if(child_find(parent,name)>=0)return -17;
- return node_alloc(parent,name,type,mode);
+ int created=node_alloc(parent,name,type,mode);if(created>=0){node(created)->uid=p->uid;node(created)->gid=p->gid;}return created;
 }
-static int create_node(proc_fds_t *p,const char *path,unsigned type,unsigned mode){int parent;char name[NAME_MAX+1];int r=resolve_parent(p,path,&parent,name);if(r)return r;if(child_find(parent,name)>=0)return -17;return node_alloc(parent,name,type,mode);}
+static int create_node(proc_fds_t *p,const char *path,unsigned type,unsigned mode){int parent;char name[NAME_MAX+1];int r=resolve_parent(p,path,&parent,name);if(r)return r;if(child_find(parent,name)>=0)return -17;int created=node_alloc(parent,name,type,mode);if(created>=0){node(created)->uid=p->uid;node(created)->gid=p->gid;}return created;}
 static file_t *get_file(proc_fds_t *p,int fd){if(!p||fd<3||fd>=(int)FD_MAX)return 0;int i=p->fds[fd];return i>=0&&(unsigned)i<FILE_MAX&&files[i].used?&files[i]:0;}
 /* File descriptors refer to shared open-file descriptions. The final
  * reference owns cleanup: pipe endpoint counts, node open_refs, and storage. */
@@ -106,7 +115,7 @@ static void file_release(int i){
 static int stat_fill(node_t *n,dnl_linux_stat_t *s){if(!n||!s)return -14;zero(s,sizeof(*s));s->st_dev=1;s->st_ino=n->ino;s->st_nlink=n->type==NODE_DIR?2:1;s->st_mode=(n->type==NODE_DIR?S_IFDIR:S_IFREG)|n->mode;s->st_size=n->size;s->st_blksize=DATA_MAX;s->st_blocks=(n->size+511)/512;return 0;}
 int dnl_vfs_init(void){uint64_t f=lock_fs();zero(nodes,sizeof(nodes));zero(files,sizeof(files));zero(pipes,sizeof(pipes));zero(proc_fds,sizeof(proc_fds));next_ino=2;disk_fs=0;nodes[0].used=nodes[0].linked=1;nodes[0].type=NODE_DIR;nodes[0].mode=0755;nodes[0].ino=1;nodes[0].parent=-1;nodes[0].child=nodes[0].next=-1;node_alloc(0,"tmp",NODE_DIR,01777);node_alloc(0,"dev",NODE_DIR,0755);node_alloc(0,"proc",NODE_DIR,0555);node_alloc(0,"home",NODE_DIR,0755);node_alloc(0,"etc",NODE_DIR,0755);unlock_fs(f);return 0;}
 int dnl_vfs_mount_ext2(dnl_ext2_fs_t *filesystem){if(!filesystem||!filesystem->mounted)return -1;uint64_t f=lock_fs();disk_fs=filesystem;unlock_fs(f);return 0;}
-int dnl_vfs_process_init(uint64_t pid){if(!pid)return -1;uint64_t f=lock_fs();proc_fds_t *p=proc(pid);if(!p)for(unsigned i=0;i<PROC_MAX;i++)if(!proc_fds[i].used){p=&proc_fds[i];break;}if(!p){unlock_fs(f);return -1;}zero(p,sizeof(*p));p->used=1;p->pid=pid;p->mask=0022u;for(unsigned i=0;i<FD_MAX;i++)p->fds[i]=-1;unlock_fs(f);return 0;}
+int dnl_vfs_process_init(uint64_t pid){if(!pid)return -1;uint64_t f=lock_fs();proc_fds_t *p=proc(pid);if(!p)for(unsigned i=0;i<PROC_MAX;i++)if(!proc_fds[i].used){p=&proc_fds[i];break;}if(!p){unlock_fs(f);return -1;}zero(p,sizeof(*p));p->used=1;p->pid=pid;p->mask=0022u;p->uid=0;p->gid=0;for(unsigned i=0;i<FD_MAX;i++)p->fds[i]=-1;unlock_fs(f);return 0;}
 void dnl_vfs_process_close_all(uint64_t pid){uint64_t f=lock_fs();proc_fds_t *p=proc(pid);if(p){for(int i=3;i<(int)FD_MAX;i++){file_release(p->fds[i]);p->fds[i]=-1;}zero(p,sizeof(*p));}unlock_fs(f);}
 void dnl_vfs_close_on_exec(uint64_t pid){uint64_t f=lock_fs();proc_fds_t *p=proc(pid);if(p)for(int fd=3;fd<(int)FD_MAX;fd++){file_t *of=get_file(p,fd);if(of&&(of->flags&DNL_VFS_O_CLOEXEC)){int ix=p->fds[fd];p->fds[fd]=-1;file_release(ix);}}unlock_fs(f);}
 /* Allocate one descriptor for a process. ext2 supports block-allocating
@@ -269,7 +278,7 @@ int dnl_vfs_process_clone(uint64_t parent_pid,uint64_t child_pid){
  for(unsigned i=0;i<PROC_MAX;i++)if(!proc_fds[i].used){child=&proc_fds[i];break;}
  if(!child){unlock_fs(f);return -1;}
  for(unsigned fd=3;fd<FD_MAX;fd++)if(parent->fds[fd]>=0){file_t *of=&files[parent->fds[fd]];if(!of->used||of->refs==255){unlock_fs(f);return -1;}}
- zero(child,sizeof(*child));child->used=1;child->pid=child_pid;child->mask=parent->mask;
+ zero(child,sizeof(*child));child->used=1;child->pid=child_pid;child->mask=parent->mask;child->uid=parent->uid;child->gid=parent->gid;
  for(unsigned fd=0;fd<FD_MAX;fd++){child->fds[fd]=parent->fds[fd];if(fd>=3&&child->fds[fd]>=0)files[child->fds[fd]].refs++;}
  unlock_fs(f);return 0;
 }
