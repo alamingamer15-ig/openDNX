@@ -264,7 +264,23 @@ int dnl_vfs_stat(uint64_t pid,const char *path,dnl_linux_stat_t *s){
 }
 int64_t dnl_vfs_getdents64(uint64_t pid,int fd,void *buf,size_t count){if(!buf&&count)return -14;uint64_t f=lock_fs();file_t *of=get_file(proc(pid),fd);if(!of){unlock_fs(f);return -9;}if(of->kind==1){unlock_fs(f);return -20;}node_t *dir=node(of->node);if(!dir||dir->type!=NODE_DIR){unlock_fs(f);return -20;}proc_fds_t *p=proc(pid);if(!p||!mode_allows(p->uid,p->gid,dir->uid,dir->gid,dir->mode,5u)){unlock_fs(f);return -13;}size_t used=0;uint64_t ordinal=0;int ix=dir->child;while(ix>=0&&ordinal<of->offset){ix=nodes[ix].next;ordinal++;}while(ix>=0){node_t *n=node(ix);size_t nl=slen(n->name),reclen=(sizeof(linux_dirent64_t)+nl+1+7)&~(size_t)7;if(reclen>count-used){if(!used){unlock_fs(f);return -22;}break;}linux_dirent64_t *d=(linux_dirent64_t*)((uint8_t*)buf+used);zero(d,reclen);d->ino=n->ino;d->off=(int64_t)(ordinal+1);d->reclen=(uint16_t)reclen;d->type=n->type==NODE_DIR?4:8;scopy(d->name,n->name,nl);used+=reclen;ordinal++;ix=n->next;}of->offset=ordinal;unlock_fs(f);return (int64_t)used;}
 int dnl_vfs_mkdir(uint64_t pid,const char *path,uint32_t mode){uint64_t f=lock_fs();proc_fds_t *p=proc(pid);int r=p?create_node(p,path,NODE_DIR,mode&~p->mask):-24;unlock_fs(f);return r<0?r:0;}
-static int remove_node(uint64_t pid,const char *path,int want_dir){uint64_t f=lock_fs();proc_fds_t *p=proc(pid);if(!p){unlock_fs(f);return -24;}int parent;char name[NAME_MAX+1];int r=resolve_parent(p,path,&parent,name);if(r){unlock_fs(f);return r;}int ix=child_find(parent,name);node_t *n=node(ix);if(!n){unlock_fs(f);return -2;}if(want_dir&&n->type!=NODE_DIR){unlock_fs(f);return -20;}if(!want_dir&&n->type==NODE_DIR){unlock_fs(f);return -21;}if(want_dir&&n->child>=0){unlock_fs(f);return -39;}node_t *par=node(parent);int *unused=0;(void)unused;int16_t *link=&par->child;while(*link>=0&&*link!=ix)link=&nodes[*link].next;if(*link==ix)*link=n->next;n->linked=0;n->parent=-1;n->next=-1;if(!n->open_refs)zero(n,sizeof(*n));unlock_fs(f);return 0;}
+static int remove_node(uint64_t pid,const char *path,int want_dir){
+ uint64_t f=lock_fs();proc_fds_t *p=proc(pid);if(!p){unlock_fs(f);return -24;}
+ int parent;char name[NAME_MAX+1];int r=resolve_parent(p,path,&parent,name);
+ if(r){unlock_fs(f);return r;}
+ node_t *par=node(parent);if(!par||par->type!=NODE_DIR){unlock_fs(f);return -20;}
+ if(!mode_allows(p->uid,p->gid,par->uid,par->gid,par->mode,3u)){unlock_fs(f);return -13;}
+ int ix=child_find(parent,name);node_t *n=node(ix);if(!n){unlock_fs(f);return -2;}
+ if(want_dir&&n->type!=NODE_DIR){unlock_fs(f);return -20;}
+ if(!want_dir&&n->type==NODE_DIR){unlock_fs(f);return -21;}
+ if(want_dir&&n->child>=0){unlock_fs(f);return -39;}
+ /* A sticky directory may only remove entries owned by the caller, the
+  * directory owner, or a caller with root credentials. */
+ if((par->mode&01000u)&&p->uid!=0u&&p->uid!=par->uid&&p->uid!=n->uid){unlock_fs(f);return -1;}
+ int16_t *link=&par->child;while(*link>=0&&*link!=ix)link=&nodes[*link].next;
+ if(*link==ix)*link=n->next;n->linked=0;n->parent=-1;n->next=-1;
+ if(!n->open_refs)zero(n,sizeof(*n));unlock_fs(f);return 0;
+}
 int dnl_vfs_unlink(uint64_t pid,const char *path){
  int r=remove_node(pid,path,0);if(r!=-2)return r;
  uint64_t f=lock_fs();proc_fds_t*p=proc(pid);
