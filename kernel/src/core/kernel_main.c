@@ -1070,7 +1070,7 @@ static void process_self_test(void) {
             DNL_VFS_O_CREAT | DNL_VFS_O_EXCL | DNL_VFS_O_RDWR, 0600u);
         if (owned_fd < 3) {
             serial_write("ext2: owner test open returned ");
-            serial_u64((uint64_t)(-owned_fd)); serial_write("\\n");
+            serial_u64((uint64_t)(-owned_fd)); serial_write("\n");
             kernel_test_halt("ext2: owner test file creation failed");
         }
         if (dnl_vfs_fstat(1, (int)owned_fd, &disk_status) != 0 ||
