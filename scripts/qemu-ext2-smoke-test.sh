@@ -36,10 +36,11 @@ run_boot() {
         if [[ -f "$log" ]] &&
            grep -Fq "[VirtIO-blk] transitional PCI block device online" "$log" &&
            grep -Fq "[ext2] VFS file creation + reboot-persistence sentinel passed" "$log" &&
-           grep -Fq "[ext2] VFS allocated file growth + chmod smoke test passed" "$log"; then
+           grep -Fq "[ext2] VFS allocated file growth + chmod smoke test passed" "$log" &&
+           grep -Fq "openDNX# " "$log"; then
             cleanup
             qemu_pid=""
-            echo "QEMU ext2 boot $boot: VirtIO, create, growth, truncate and persistence checks passed."
+            echo "QEMU ext2 boot $boot: ext2 persistence and BusyBox hush prompt checks passed."
             return 0
         fi
         if ! kill -0 "$qemu_pid" 2>/dev/null; then
