@@ -69,13 +69,28 @@ static int resolve_from(proc_fds_t *p,int base,const char *path){
  while(*s){char part[NAME_MAX+1];size_t n=0;while(s[n]&&s[n]!='/'){if(n>=NAME_MAX)return -36;part[n]=s[n];n++;}part[n]=0;s+=n;while(*s=='/')s++;
   if(n==1&&part[0]=='.')continue;
   if(n==2&&part[0]=='.'&&part[1]=='.'){node_t *x=node(cur);if(x&&x->parent>=0)cur=x->parent;continue;}
-  node_t *x=node(cur);if(!x||x->type!=NODE_DIR)return -20;cur=child_find(cur,part);if(cur<0)return cur;
+  node_t *x=node(cur);if(!x||x->type!=NODE_DIR)return -20;if(!mode_allows(p->uid,p->gid,x->uid,x->gid,x->mode,1u))return -13;cur=child_find(cur,part);if(cur<0)return cur;
  }
  if(path[slen(path)-1]=='/'&&node(cur)->type!=NODE_DIR)return -20;(void)p;return cur;
 }
 static int parent_path(const char *path,int *parent,char name[NAME_MAX+1]){if(!path||!path[0])return -2;char tmp[256];size_t len=slen(path);if(len>255)return -36;scopy(tmp,path,255);while(len>1&&tmp[len-1]=='/')tmp[--len]=0;if(eq(tmp,"/"))return -16;size_t split=len;while(split&&tmp[split-1]!='/')split--;size_t nl=len-split;if(!nl||nl>NAME_MAX)return -22;scopy(name,tmp+split,nl);if(split==0)*parent=0;else if(split==1)*parent=0;else{tmp[split-1]=0;*parent=0;/* caller resolves parent path */return 1;}return 0;}
 static int resolve_parent(proc_fds_t *p,const char *path,int *parent,char name[NAME_MAX+1]){int r=parent_path(path,parent,name);if(r==1){char tmp[256];size_t len=slen(path);scopy(tmp,path,255);while(len>1&&tmp[len-1]=='/')tmp[--len]=0;size_t split=len;while(split&&tmp[split-1]!='/')split--;tmp[split-1]=0;*parent=resolve(p,tmp);if(*parent<0)return *parent;}else if(r==0&&path[0]!='/')*parent=0;node_t *n=node(*parent);if(!n)return -2;if(n->type!=NODE_DIR)return -20;return 0;}
 
+/* Split an absolute disk path and verify the ext2 parent directory.
+ * Creation requires both write and search permission on that directory. */
+static int ext2_parent_for_create(proc_fds_t*p,const char*path,
+                                  dnl_ext2_inode_t*parent,uint32_t*parent_ino){
+ if(!path||path[0]!='/')return -22;
+ char tmp[256];size_t len=slen(path);if(len<2||len>255)return -22;
+ scopy(tmp,path,255);while(len>1&&tmp[len-1]=='/')tmp[--len]=0;
+ size_t split=len;while(split&&tmp[split-1]!='/')split--;
+ if(split==len)return -22;
+ if(split<=1){tmp[0]='/';tmp[1]=0;}else tmp[split-1]=0;
+ if(dnl_ext2_lookup(disk_fs,tmp,parent,parent_ino)!=0)return -2;
+ if((parent->mode&0xf000u)!=0x4000u)return -20;
+ if(!mode_allows(p->uid,p->gid,parent->uid,parent->gid,parent->mode,3u))return -13;
+ return 0;
+}
 static int create_node_at(proc_fds_t *p,int base,const char *path,unsigned type,unsigned mode){
  if(!path||!path[0])return -2;
  char tmp[256];size_t len=slen(path);if(len>255)return -36;scopy(tmp,path,255);
@@ -89,6 +104,7 @@ static int create_node_at(proc_fds_t *p,int base,const char *path,unsigned type,
  else if(split==1)parent=0;
  else{tmp[split-1]=0;parent=resolve_from(p,path[0]=='/'?0:base,tmp);if(parent<0)return parent;}
  node_t *pn=node(parent);if(!pn)return -2;if(pn->type!=NODE_DIR)return -20;
+ if(!mode_allows(p->uid,p->gid,pn->uid,pn->gid,pn->mode,3u))return -13;
  if(child_find(parent,name)>=0)return -17;
  int created=node_alloc(parent,name,type,mode);if(created>=0){node(created)->uid=p->uid;node(created)->gid=p->gid;}return created;
 }
@@ -133,8 +149,21 @@ int64_t dnl_vfs_openat(uint64_t pid,int dirfd,const char *path,uint32_t flags,ui
  if(path[0]!='/'&&dirfd!=-100){file_t *df=get_file(p,dirfd);if(!df){unlock_fs(f);return -9;}node_t *dn=df->kind?0:node(df->node);if(!dn||dn->type!=NODE_DIR){unlock_fs(f);return -20;}base=df->node;}
  int ix=resolve_from(p,base,path);
  dnl_ext2_inode_t disk_inode;uint32_t disk_ino=0;int disk_file=0;
- if(ix==-2&&disk_fs&&path[0]=='/'&&
-    dnl_ext2_lookup(disk_fs,path,&disk_inode,&disk_ino)==0){
+ if(ix==-2&&disk_fs&&path[0]=='/'){
+  int found=dnl_ext2_lookup(disk_fs,path,&disk_inode,&disk_ino)==0;
+  if(!found&&(flags&DNL_VFS_O_CREAT)){
+   dnl_ext2_inode_t parent;uint32_t parent_ino=0;
+   int pr=ext2_parent_for_create(p,path,&parent,&parent_ino);
+   if(pr){unlock_fs(f);return pr;}
+   int cr=dnl_ext2_create(disk_fs,path,(uint16_t)(mode&~p->mask),
+                          p->uid,p->gid,&disk_ino);
+   if(cr){unlock_fs(f);return cr;}
+   if(dnl_ext2_lookup(disk_fs,path,&disk_inode,&disk_ino)!=0){
+    unlock_fs(f);return -5;
+   }
+   found=1;
+  }
+  if(found){
   if((flags&DNL_VFS_O_CREAT)&&(flags&DNL_VFS_O_EXCL)){unlock_fs(f);return -17;}
   if((disk_inode.mode&0xf000u)==0x4000u){unlock_fs(f);return -21;}
   if((disk_inode.mode&0xf000u)!=0x8000u){unlock_fs(f);return -2;}
@@ -145,6 +174,7 @@ int64_t dnl_vfs_openat(uint64_t pid,int dirfd,const char *path,uint32_t flags,ui
    if(tr){unlock_fs(f);return tr;}
   }
   disk_file=1;
+  }
  }
  if(ix==-2&&!disk_file&&(flags&DNL_VFS_O_CREAT))ix=create_node_at(p,base,path,NODE_FILE,mode&~p->mask);
  else if(ix>=0&&(flags&DNL_VFS_O_CREAT)&&(flags&DNL_VFS_O_EXCL)){unlock_fs(f);return -17;}
@@ -232,7 +262,7 @@ int dnl_vfs_stat(uint64_t pid,const char *path,dnl_linux_stat_t *s){
  if(r==-2&&disk_fs&&path&&path[0]=='/'&&s){dnl_ext2_inode_t in;uint32_t ino=0;if(dnl_ext2_lookup(disk_fs,path,&in,&ino)==0){zero(s,sizeof(*s));s->st_dev=2;s->st_ino=ino;s->st_nlink=in.links;s->st_mode=in.mode;s->st_uid=in.uid;s->st_gid=in.gid;s->st_size=in.size;s->st_blksize=disk_fs->block_size;s->st_blocks=in.blocks;r=0;}}
  unlock_fs(f);return r;
 }
-int64_t dnl_vfs_getdents64(uint64_t pid,int fd,void *buf,size_t count){if(!buf&&count)return -14;uint64_t f=lock_fs();file_t *of=get_file(proc(pid),fd);if(!of){unlock_fs(f);return -9;}if(of->kind==1){unlock_fs(f);return -20;}node_t *dir=node(of->node);if(!dir||dir->type!=NODE_DIR){unlock_fs(f);return -20;}size_t used=0;uint64_t ordinal=0;int ix=dir->child;while(ix>=0&&ordinal<of->offset){ix=nodes[ix].next;ordinal++;}while(ix>=0){node_t *n=node(ix);size_t nl=slen(n->name),reclen=(sizeof(linux_dirent64_t)+nl+1+7)&~(size_t)7;if(reclen>count-used){if(!used){unlock_fs(f);return -22;}break;}linux_dirent64_t *d=(linux_dirent64_t*)((uint8_t*)buf+used);zero(d,reclen);d->ino=n->ino;d->off=(int64_t)(ordinal+1);d->reclen=(uint16_t)reclen;d->type=n->type==NODE_DIR?4:8;scopy(d->name,n->name,nl);used+=reclen;ordinal++;ix=n->next;}of->offset=ordinal;unlock_fs(f);return (int64_t)used;}
+int64_t dnl_vfs_getdents64(uint64_t pid,int fd,void *buf,size_t count){if(!buf&&count)return -14;uint64_t f=lock_fs();file_t *of=get_file(proc(pid),fd);if(!of){unlock_fs(f);return -9;}if(of->kind==1){unlock_fs(f);return -20;}node_t *dir=node(of->node);if(!dir||dir->type!=NODE_DIR){unlock_fs(f);return -20;}proc_fds_t *p=proc(pid);if(!p||!mode_allows(p->uid,p->gid,dir->uid,dir->gid,dir->mode,5u)){unlock_fs(f);return -13;}size_t used=0;uint64_t ordinal=0;int ix=dir->child;while(ix>=0&&ordinal<of->offset){ix=nodes[ix].next;ordinal++;}while(ix>=0){node_t *n=node(ix);size_t nl=slen(n->name),reclen=(sizeof(linux_dirent64_t)+nl+1+7)&~(size_t)7;if(reclen>count-used){if(!used){unlock_fs(f);return -22;}break;}linux_dirent64_t *d=(linux_dirent64_t*)((uint8_t*)buf+used);zero(d,reclen);d->ino=n->ino;d->off=(int64_t)(ordinal+1);d->reclen=(uint16_t)reclen;d->type=n->type==NODE_DIR?4:8;scopy(d->name,n->name,nl);used+=reclen;ordinal++;ix=n->next;}of->offset=ordinal;unlock_fs(f);return (int64_t)used;}
 int dnl_vfs_mkdir(uint64_t pid,const char *path,uint32_t mode){uint64_t f=lock_fs();proc_fds_t *p=proc(pid);int r=p?create_node(p,path,NODE_DIR,mode&~p->mask):-24;unlock_fs(f);return r<0?r:0;}
 static int remove_node(uint64_t pid,const char *path,int want_dir){uint64_t f=lock_fs();proc_fds_t *p=proc(pid);if(!p){unlock_fs(f);return -24;}int parent;char name[NAME_MAX+1];int r=resolve_parent(p,path,&parent,name);if(r){unlock_fs(f);return r;}int ix=child_find(parent,name);node_t *n=node(ix);if(!n){unlock_fs(f);return -2;}if(want_dir&&n->type!=NODE_DIR){unlock_fs(f);return -20;}if(!want_dir&&n->type==NODE_DIR){unlock_fs(f);return -21;}if(want_dir&&n->child>=0){unlock_fs(f);return -39;}node_t *par=node(parent);int *unused=0;(void)unused;int16_t *link=&par->child;while(*link>=0&&*link!=ix)link=&nodes[*link].next;if(*link==ix)*link=n->next;n->linked=0;n->parent=-1;n->next=-1;if(!n->open_refs)zero(n,sizeof(*n));unlock_fs(f);return 0;}
 int dnl_vfs_unlink(uint64_t pid,const char *path){return remove_node(pid,path,0);}
