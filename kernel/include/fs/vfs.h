@@ -28,6 +28,7 @@ int dnl_vfs_init(void);
 /* Attach an already-mounted ext2 volume at the VFS root lookup path. */
 int dnl_vfs_mount_ext2(dnl_ext2_fs_t *filesystem);
 int dnl_vfs_process_init(uint64_t pid);
+int dnl_vfs_process_set_credentials(uint64_t pid,uint32_t uid,uint32_t gid);
 void dnl_vfs_process_close_all(uint64_t pid);
 void dnl_vfs_close_on_exec(uint64_t pid);
 int dnl_vfs_self_test(void);
