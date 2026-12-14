@@ -192,9 +192,10 @@ static int64_t linux_sys_access(uint64_t user_path, uint64_t mode) {
     if (result) return result;
     result = dnl_vfs_stat(process_current_pid(), path, &status);
     if (result) return result;
-    /* DNX has no per-file permission enforcement yet: F_OK is supported,
-       while R_OK/W_OK/X_OK cannot honestly be granted. */
-    return mode == 0 ? 0 : -13;
+    /* Current tasks run as uid/gid 0. Root bypasses read/write checks,
+       but Linux still requires an execute bit for X_OK. */
+    if ((mode & 1u) && !(status.st_mode & 0111u)) return -13;
+    return 0;
 }
 
 static int64_t linux_sys_getrlimit(uint64_t resource, uint64_t user_limit) {
@@ -448,6 +449,7 @@ static int64_t linux_sys_execve(dnl_x86_64_syscall_frame_t *frame) {
     if(fd<0)return fd;
     dnl_linux_stat_t st;
     int result=dnl_vfs_fstat(pid,(int)fd,&st);
+    if(!result&&!(st.st_mode&0111u))result=-13;
     if(result||st.st_size<=0||(uint64_t)st.st_size>LINUX_MODULE_IMAGE_MAX){
         (void)dnl_vfs_close(pid,(int)fd);
         return result?result:-8;

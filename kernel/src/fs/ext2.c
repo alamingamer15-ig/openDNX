@@ -21,6 +21,28 @@ static int read_bytes(dnl_ext2_fs_t*f,uint64_t off,void*out,size_t n){
  uint8_t*d=out;while(n){uint64_t lba=off/512u;uint32_t in=(uint32_t)(off%512u);if(dnl_block_read(f->device,lba,1,sector_io)!=0)return -1;size_t take=512u-in;if(take>n)take=n;for(size_t i=0;i<take;i++)d[i]=sector_io[in+i];d+=take;off+=take;n-=take;}return 0;
 }
 static int read_block(dnl_ext2_fs_t*f,uint32_t block,void*out){if(block==0)return -1;return read_bytes(f,(uint64_t)block*f->block_size,out,f->block_size);}
+static int write_bytes(dnl_ext2_fs_t*f,uint64_t off,const void*input,size_t n){
+ if(!f||!f->device||!input||(f->device->flags&DNL_BLOCK_READ_ONLY)||!f->device->ops->write)return -30;
+ const uint8_t*s=input;
+ while(n){
+  uint64_t lba=off/512u;uint32_t in=(uint32_t)(off%512u);
+  if(dnl_block_read(f->device,lba,1,sector_io)!=0)return -5;
+  size_t take=512u-in;if(take>n)take=n;
+  for(size_t i=0;i<take;i++)sector_io[in+i]=s[i];
+  if(dnl_block_write(f->device,lba,1,sector_io)!=0)return -5;
+  s+=take;off+=take;n-=take;
+ }
+ return 0;
+}
+static int inode_location(dnl_ext2_fs_t*f,uint32_t ino,uint64_t*out){
+ if(!f||!out||!ino||ino>f->inodes_per_group*f->groups_count)return -2;
+ uint32_t group=(ino-1u)/f->inodes_per_group,index=(ino-1u)%f->inodes_per_group;
+ uint64_t gd_off=(uint64_t)(f->first_data_block+1u)*f->block_size+(uint64_t)group*32u;
+ uint8_t gd[32];if(read_bytes(f,gd_off,gd,sizeof(gd))!=0)return -5;
+ uint32_t table=rd32(gd+8);*out=(uint64_t)table*f->block_size+(uint64_t)index*f->inode_size;
+ return 0;
+}
+
 static int inode_read(dnl_ext2_fs_t*f,uint32_t ino,dnl_ext2_inode_t*out){
  if(!ino||ino>f->inodes_per_group*f->groups_count)return -1;
  uint32_t group=(ino-1u)/f->inodes_per_group,index=(ino-1u)%f->inodes_per_group;
@@ -81,4 +103,36 @@ int dnl_ext2_lookup(dnl_ext2_fs_t*f,const char*path,dnl_ext2_inode_t*out,uint32_
 int64_t dnl_ext2_read(dnl_ext2_fs_t*f,const dnl_ext2_inode_t*in,uint64_t off,void*buffer,size_t count){
  if(!f||!f->mounted||!in||(!buffer&&count)||(in->mode&EXT2_S_IFMT)==EXT2_S_IFDIR)return -1;if(off>=in->size)return 0;if(count>in->size-off)count=(size_t)(in->size-off);
  uint8_t*d=buffer;size_t done=0;while(done<count){uint64_t pos=off+done;uint32_t logical=(uint32_t)(pos/f->block_size),within=(uint32_t)(pos%f->block_size),phys;if(map_block(f,in,logical,&phys)!=0)return done?(int64_t)done:-1;if(read_block(f,phys,dir_io)!=0)return done?(int64_t)done:-1;size_t take=f->block_size-within;if(take>count-done)take=count-done;for(size_t i=0;i<take;i++)d[done+i]=dir_io[within+i];done+=take;}return (int64_t)done;
+}
+
+int dnl_ext2_writable(dnl_ext2_fs_t*f){
+ return f&&f->mounted&&f->device&&!(f->device->flags&DNL_BLOCK_READ_ONLY)&&f->device->ops&&f->device->ops->write;
+}
+int dnl_ext2_chmod(dnl_ext2_fs_t*f,uint32_t ino,uint16_t mode){
+ if(!dnl_ext2_writable(f))return -30;
+ uint64_t off;int r=inode_location(f,ino,&off);if(r)return r;
+ uint8_t raw[2]={(uint8_t)mode,(uint8_t)(mode>>8)};
+ r=write_bytes(f,off,raw,sizeof(raw));if(r)return r;
+ return dnl_block_flush(f->device)==0?0:-5;
+}
+int64_t dnl_ext2_write(dnl_ext2_fs_t*f,const dnl_ext2_inode_t*in,uint32_t ino,uint64_t off,const void*buffer,size_t count){
+ (void)ino;
+ if(!dnl_ext2_writable(f))return -30;
+ if(!in||(!buffer&&count)||(in->mode&EXT2_S_IFMT)!=0x8000u)return -22;
+ if(off>in->size)return -22;
+ if(count>in->size-off)count=(size_t)(in->size-off);
+ const uint8_t*s=buffer;size_t done=0;
+ while(done<count){
+  uint64_t pos=off+done;uint32_t logical=(uint32_t)(pos/f->block_size);
+  uint32_t within=(uint32_t)(pos%f->block_size),phys;
+  if(map_block(f,in,logical,&phys)!=0)return done?(int64_t)done:-5;
+  if(read_block(f,phys,dir_io)!=0)return done?(int64_t)done:-5;
+  size_t take=f->block_size-within;if(take>count-done)take=count-done;
+  for(size_t i=0;i<take;i++)dir_io[within+i]=s[done+i];
+  int r=write_bytes(f,(uint64_t)phys*f->block_size,dir_io,f->block_size);
+  if(r)return done?(int64_t)done:r;
+  done+=take;
+ }
+ if(done&&dnl_block_flush(f->device)!=0)return done?(int64_t)done:-5;
+ return (int64_t)done;
 }

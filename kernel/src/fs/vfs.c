@@ -111,7 +111,7 @@ int64_t dnl_vfs_openat(uint64_t pid,int dirfd,const char *path,uint32_t flags,ui
   if((flags&DNL_VFS_O_CREAT)&&(flags&DNL_VFS_O_EXCL)){unlock_fs(f);return -17;}
   if((disk_inode.mode&0xf000u)==0x4000u){unlock_fs(f);return -21;}
   if((disk_inode.mode&0xf000u)!=0x8000u){unlock_fs(f);return -2;}
-  if((flags&3)!=DNL_VFS_O_RDONLY||(flags&DNL_VFS_O_TRUNC)){unlock_fs(f);return -30;}
+  if((flags&DNL_VFS_O_TRUNC)||((flags&3)!=DNL_VFS_O_RDONLY&&!dnl_ext2_writable(disk_fs))){unlock_fs(f);return -30;}
   disk_file=1;
  }
  if(ix==-2&&!disk_file&&(flags&DNL_VFS_O_CREAT))ix=create_node_at(p,base,path,NODE_FILE,mode&~p->mask);
@@ -166,7 +166,7 @@ int64_t dnl_vfs_write(uint64_t pid,int fd,const void *buf,size_t count){
    int nonblock=(of->flags&DNL_VFS_O_NONBLOCK)!=0;unlock_fs(f);if(nonblock)return -11;
    if(scheduler_sleep_ticks(1u)!=0)scheduler_yield();continue;
   }
-  if(of->kind==2){unlock_fs(f);return -30;}
+  if(of->kind==2){int64_t wrote=dnl_ext2_write(disk_fs,&of->ext2_inode,of->ext2_number,of->offset,buf,count);if(wrote>0)of->offset+=(uint64_t)wrote;unlock_fs(f);return wrote;}
   node_t *n=node(of->node);if(!n||n->type==NODE_DIR){unlock_fs(f);return -21;}
   if(of->flags&DNL_VFS_O_APPEND)of->offset=n->size;
   if(of->offset>=DATA_MAX){unlock_fs(f);return -28;}
@@ -196,11 +196,22 @@ int dnl_vfs_rmdir(uint64_t pid,const char *path){return remove_node(pid,path,1);
 
 int dnl_vfs_chmod(uint64_t pid,const char *path,uint32_t mode){
  uint64_t f=lock_fs();proc_fds_t *p=proc(pid);int ix=p?resolve(p,path):-24;
- int r=ix<0?ix:0;if(!r)node(ix)->mode=mode&07777u;unlock_fs(f);return r;
+ int r=ix<0?ix:0;
+ if(!r)node(ix)->mode=mode&07777u;
+ else if(r==-2&&disk_fs&&path&&path[0]=='/'){
+  dnl_ext2_inode_t in;uint32_t ino=0;
+  if(dnl_ext2_lookup(disk_fs,path,&in,&ino)==0)
+   r=dnl_ext2_chmod(disk_fs,ino,(uint16_t)((in.mode&0xf000u)|(mode&07777u)));
+ }
+ unlock_fs(f);return r;
 }
 int dnl_vfs_fchmod(uint64_t pid,int fd,uint32_t mode){
  uint64_t f=lock_fs();file_t *of=get_file(proc(pid),fd);int r=of?0:-9;
- if(!r){node_t *n=node(of->node);if(!n)r=-9;else n->mode=mode&07777u;}
+ if(!r&&of->kind==2){
+  uint16_t updated=(uint16_t)((of->ext2_inode.mode&0xf000u)|(mode&07777u));
+  r=dnl_ext2_chmod(disk_fs,of->ext2_number,updated);
+  if(!r)of->ext2_inode.mode=updated;
+ }else if(!r){node_t *n=node(of->node);if(!n)r=-9;else n->mode=mode&07777u;}
  unlock_fs(f);return r;
 }
 uint32_t dnl_vfs_umask(uint64_t pid,uint32_t mask){
