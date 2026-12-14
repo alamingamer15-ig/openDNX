@@ -11,7 +11,9 @@ mkdir -p build
 qemu-system-x86_64 \
     -M pc -cpu qemu64 -smp 2 -m 256M \
     -cdrom "$ISO" \
-    -drive "file=$DISK,format=raw,if=ide,index=0" -boot d \
+    -drive "file=$DISK,format=raw,if=none,id=vdisk" \
+    -device virtio-blk-pci,drive=vdisk,disable-modern=on \
+    -boot d \
     -display none -monitor none -serial "file:$LOG" \
     -no-reboot -no-shutdown &
 qemu_pid=$!
@@ -25,8 +27,8 @@ trap cleanup EXIT
 
 deadline=$((SECONDS + 120))
 while (( SECONDS < deadline )); do
-    if [[ -f "$LOG" ]] && grep -Fq "[ext2] VFS persistent write + chmod test passed" "$LOG"; then
-        echo "ATA PIO + ext2 + VFS persistent write/chmod test passed."
+    if [[ -f "$LOG" ]] && grep -Fq "[VirtIO-blk] transitional PCI block device online" "$LOG" && grep -Fq "[ext2] VFS persistent write + chmod test passed" "$LOG"; then
+        echo "VirtIO-blk + ext2 + VFS persistent write/chmod test passed."
         exit 0
     fi
     if ! kill -0 "$qemu_pid" 2>/dev/null; then
