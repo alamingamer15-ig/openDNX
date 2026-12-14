@@ -238,6 +238,54 @@ static int dir_find(dnl_ext2_fs_t*f,const dnl_ext2_inode_t*dir,const char*name,u
  }
  return -1;
 }
+/* Remove one regular-file name from a directory. Reclaiming a record by
+ * extending its predecessor's rec_len keeps the remaining walk contiguous. */
+static int dir_remove(dnl_ext2_fs_t*f,dnl_ext2_inode_t*dir,
+                      uint32_t dir_ino,const char*name,uint32_t expected){
+ size_t nl=0;while(name[nl]){if(++nl>DNL_EXT2_NAME_MAX)return -36;}
+ uint32_t blocks=(dir->size+f->block_size-1u)/f->block_size;
+ for(uint32_t i=0;i<blocks;i++){
+  uint32_t phys;if(map_block(f,dir,i,&phys)!=0||read_block(f,phys,dir_io)!=0)return -5;
+  uint32_t pos=0,previous=UINT32_MAX;
+  while(pos+8u<=f->block_size){
+   uint8_t*p=dir_io+pos;uint32_t ino=rd32(p);uint16_t rec=rd16(p+4);
+   uint8_t nlen=(f->feature_incompat&EXT2_FEATURE_INCOMPAT_FILETYPE)?p[6]:(uint8_t)rd16(p+6);
+   if(rec<8u||(rec&3u)||pos+rec>f->block_size||nlen>rec-8u)return -5;
+   if(ino==expected&&nlen==nl){
+    size_t k=0;while(k<nl&&p[8+k]==(uint8_t)name[k])k++;
+    if(k==nl){
+     if(previous!=UINT32_MAX)wr16(dir_io+previous+4,
+         (uint16_t)(rd16(dir_io+previous+4)+rec));
+     else wr32(p,0u);
+     if(write_bytes(f,(uint64_t)phys*f->block_size,dir_io,f->block_size)!=0)return -5;
+     (void)dir_ino;return 0;
+    }
+   }
+   previous=pos;pos+=rec;
+  }
+ }
+ return -2;
+}
+
+/* Return an inode number to its group's bitmap after all its data and
+ * indirect blocks have been released. */
+static int free_inode(dnl_ext2_fs_t*f,uint32_t ino){
+ if(!ino||ino>f->inodes_count)return -22;
+ uint32_t group=(ino-1u)/f->inodes_per_group,bit=(ino-1u)%f->inodes_per_group;
+ if(group>=f->groups_count||bit>=f->block_size*8u)return -22;
+ uint64_t gd=(uint64_t)(f->first_data_block+1u)*f->block_size+(uint64_t)group*32u;
+ uint8_t desc[32];if(read_bytes(f,gd,desc,sizeof(desc))!=0)return -5;
+ uint32_t bitmap=rd32(desc+4);if(!bitmap||read_block(f,bitmap,bitmap_io)!=0)return -5;
+ uint8_t mask=(uint8_t)(1u<<(bit&7u));if(!(bitmap_io[bit>>3]&mask))return -5;
+ bitmap_io[bit>>3]&=(uint8_t)~mask;
+ if(write_bytes(f,(uint64_t)bitmap*f->block_size,bitmap_io,f->block_size)!=0)return -5;
+ uint8_t raw[4];wr16(raw,(uint16_t)(rd16(desc+14)+1u));
+ if(write_bytes(f,gd+14u,raw,2)!=0)return -5;
+ if(read_bytes(f,1024u+16u,raw,4)!=0)return -5;
+ wr32(raw,rd32(raw)+1u);
+ return write_bytes(f,1024u+16u,raw,4);
+}
+
 /* Allocate an inode from a group's inode bitmap. ext2 reserves low inode
  * numbers for filesystem metadata, so ordinary allocations start at
  * s_first_ino (or inode 11 on old revision-0 filesystems). */
@@ -360,6 +408,31 @@ int dnl_ext2_writable(dnl_ext2_fs_t*f){
 }
 /* ext2 keeps permission/type bits in the inode's 16-bit mode field. This
  * low-level helper writes that field; ownership/authorization belongs in VFS. */
+/* Unlink a regular file with exactly one directory link. The VFS rejects
+ * unlink while an open description references this inode, avoiding a
+ * dangling inode until deferred-delete accounting is implemented. */
+int dnl_ext2_unlink(dnl_ext2_fs_t*f,const char*path){
+ if(!dnl_ext2_writable(f)||!path||path[0]!='/')return -30;
+ size_t len=0;while(path[len]){if(++len>255u)return -36;}
+ char parent_path_buf[256],name[256];size_t split=len;while(split&&path[split-1]!='/')split--;
+ size_t nl=len-split;if(!nl||nl>DNL_EXT2_NAME_MAX)return -22;
+ for(size_t i=0;i<nl;i++)name[i]=path[split+i];name[nl]=0;
+ if(split<=1){parent_path_buf[0]='/';parent_path_buf[1]=0;}
+ else{for(size_t i=0;i<split-1;i++)parent_path_buf[i]=path[i];parent_path_buf[split-1]=0;}
+ dnl_ext2_inode_t parent,in;uint32_t parent_ino,ino;
+ if(dnl_ext2_lookup(f,parent_path_buf,&parent,&parent_ino)!=0||
+    (parent.mode&EXT2_S_IFMT)!=0x4000u||
+    dir_find(f,&parent,name,&ino)!=0||inode_read(f,ino,&in)!=0)return -2;
+ if((in.mode&EXT2_S_IFMT)!=0x8000u||in.links!=1u)return -21;
+ if(in.block[13]||in.block[14])return -95;
+ if(dir_remove(f,&parent,parent_ino,name,ino)!=0)return -5;
+ if(dnl_ext2_truncate(f,&in,ino,0u)!=0)return -5;
+ in.links=0;in.dtime=1u;
+ if(inode_store(f,ino,&in)!=0)return -5;
+ if(free_inode(f,ino)!=0)return -5;
+ return dnl_block_flush(f->device)==0?0:-5;
+}
+
 int dnl_ext2_chmod(dnl_ext2_fs_t*f,uint32_t ino,uint16_t mode){
  if(!dnl_ext2_writable(f))return -30;
  uint64_t off;int r=inode_location(f,ino,&off);if(r)return r;
