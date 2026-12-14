@@ -1,5 +1,7 @@
 #include "fs/block.h"
 
+/* All block-device front ends pass through these checks, so filesystem and
+ * partition code share one overflow-safe LBA boundary policy. */
 static int valid_device(const dnl_block_device_t *device) {
     if (!device || !device->ops || !device->ops->read ||
         !device->block_count)
@@ -48,6 +50,8 @@ int dnl_block_write(dnl_block_device_t *device, uint64_t first_lba,
     return device->ops->write(device->context, first_lba, block_count, buffer);
 }
 
+/* Devices without a volatile write cache may implement flush as a no-op.
+ * A device that advertises a flush callback must report its real result. */
 int dnl_block_flush(dnl_block_device_t *device) {
     if (!valid_device(device))
         return -1;
