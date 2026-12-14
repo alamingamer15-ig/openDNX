@@ -1707,9 +1707,9 @@ _Noreturn void kernel_main(const dnl_boot_info_t *info) {
         disk = dnl_virtio_blk_device();
         serial_write("[VirtIO-blk] transitional PCI block device online: ");
         serial_u64(disk ? disk->block_count : 0);
-        serial_write(" sectors (512-byte)\\n");
+        serial_write(" sectors (512-byte)\n");
     } else {
-        serial_write("[VirtIO-blk] unavailable; trying legacy ATA fallback\\n");
+        serial_write("[VirtIO-blk] unavailable; trying legacy ATA fallback\n");
         if (dnl_ata_primary_init() == 0)
             disk = dnl_ata_primary_device();
     }
@@ -1718,7 +1718,7 @@ _Noreturn void kernel_main(const dnl_boot_info_t *info) {
         int partition_total = dnl_partition_scan(disk, &partitions);
         serial_write("[partition] discovered entries: ");
         serial_u64(partition_total > 0 ? (uint64_t)partition_total : 0);
-        serial_write("\\n");
+        serial_write("\n");
         int mounted = 0;
         for (uint32_t i = 0; partition_total > 0 &&
              i < partitions.count && !mounted; ++i) {
@@ -1732,7 +1732,7 @@ _Noreturn void kernel_main(const dnl_boot_info_t *info) {
                 if (dnl_ext2_lookup(&root_ext2, "/", &root_inode,
                                     &root_ino) == 0) {
                     mounted = 1;
-                    serial_write("[ext2] partition mounted; root inode lookup passed\\n");
+                    serial_write("[ext2] partition mounted; root inode lookup passed\n");
                 }
             }
         }
@@ -1742,17 +1742,17 @@ _Noreturn void kernel_main(const dnl_boot_info_t *info) {
             if (dnl_ext2_lookup(&root_ext2, "/", &root_inode,
                                 &root_ino) == 0) {
                 mounted = 1;
-                serial_write("[ext2] whole-disk filesystem mounted\\n");
+                serial_write("[ext2] whole-disk filesystem mounted\n");
             }
         }
         if (mounted) {
             if (dnl_vfs_init() == 0 && dnl_vfs_mount_ext2(&root_ext2) == 0)
-                serial_write("[VFS] ext2 root backend attached\\n");
+                serial_write("[VFS] ext2 root backend attached\n");
         } else {
-            serial_write("[ext2] no supported ext2 filesystem found\\n");
+            serial_write("[ext2] no supported ext2 filesystem found\n");
         }
     } else {
-        serial_write("[block] no supported block device; continuing without disk\\n");
+        serial_write("[block] no supported block device; continuing without disk\n");
     }
     pci_driver_self_test();
     irq_registration_self_test();
