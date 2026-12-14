@@ -20,6 +20,8 @@
 #define VIRTIO_DMA_MASK 0xffffffffull
 #define VIRTIO_TIMEOUT 10000000u
 
+/* A split-virtqueue descriptor describes one DMA buffer. NEXT links the
+ * request header, optional data payload, and device-written status byte. */
 typedef struct __attribute__((packed)) {
     uint64_t address;
     uint32_t length;
