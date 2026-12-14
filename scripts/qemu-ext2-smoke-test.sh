@@ -35,6 +35,6 @@ while (( SECONDS < deadline )); do
     sleep 0.5
 done
 
-echo "QEMU ext2 disk test did not reach the VFS read marker." >&2
+echo "QEMU VirtIO/ext2 disk test did not reach the VirtIO and VFS write/chmod markers." >&2
 cat "$LOG" >&2 || true
 exit 1
