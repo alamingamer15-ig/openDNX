@@ -11,6 +11,7 @@ I686_KERNEL := $(BUILD_DIR)/kernel-i686.elf
 I686_ISO := $(BUILD_DIR)/def-not-linux-i686.iso
 AARCH64_KERNEL := $(BUILD_DIR)/kernel-aarch64.elf
 AARCH64_IMAGE := $(BUILD_DIR)/kernel-aarch64.img
+DISK_IMAGE := $(BUILD_DIR)/disk-ext2.img
 C_SOURCES := $(shell find kernel/src -type f -name '*.c' ! -path 'kernel/src/arch/i686/*' ! -path 'kernel/src/arch/aarch64/*' | sort)
 ASM_SOURCES := $(shell find kernel/src -type f -name '*.S' ! -path 'kernel/src/arch/i686/*' ! -path 'kernel/src/arch/aarch64/*' | sort)
 CXX_SOURCES := $(shell find kernel/src -type f -name '*.cpp' ! -path 'kernel/src/arch/i686/*' ! -path 'kernel/src/arch/aarch64/*' | sort)
@@ -21,7 +22,7 @@ CXXFLAGS := -std=c++23 -O2 -Wall -Wextra -Wpedantic -ffreestanding -fno-builtin 
 CFLAGS := -std=c11 -O2 -Wall -Wextra -Wpedantic -ffreestanding -fno-builtin -fno-stack-protector -fno-pic -fno-pie -fno-asynchronous-unwind-tables -fno-unwind-tables -m64 -mcmodel=small -mno-red-zone -mgeneral-regs-only -mno-mmx -mno-sse -mno-sse2
 I686_CFLAGS := -m32 -std=c11 -O2 -Wall -Wextra -Wpedantic -ffreestanding -fno-builtin -fno-stack-protector -fno-pic -fno-pie -fno-asynchronous-unwind-tables -fno-unwind-tables
 AARCH64_CFLAGS := -std=c11 -O2 -Wall -Wextra -Wpedantic -ffreestanding -fno-builtin -fno-stack-protector -fno-pic -fno-pie -fno-asynchronous-unwind-tables -fno-unwind-tables -mgeneral-regs-only -march=armv8-a
-.PHONY: all kernel iso kernel-i686 iso-i686 kernel-aarch64 image-aarch64 run clean
+.PHONY: all kernel iso kernel-i686 iso-i686 kernel-aarch64 image-aarch64 disk-image run clean
 all: kernel kernel-i686 kernel-aarch64
 kernel: $(KERNEL)
 kernel-i686: $(I686_KERNEL)
@@ -72,8 +73,14 @@ $(ISO): $(KERNEL) grub/grub.cfg scripts/make-iso.sh
 iso-i686: $(I686_ISO)
 $(I686_ISO): $(I686_KERNEL) grub/grub-i686.cfg scripts/make-i686-iso.sh
 	bash scripts/make-i686-iso.sh "$(I686_KERNEL)" "$@"
-run: $(ISO)
-	qemu-system-x86_64 -M q35 -m 256M -cdrom $(ISO) -boot d -display gtk -serial stdio -no-reboot -no-shutdown
+disk-image: $(DISK_IMAGE)
+$(DISK_IMAGE):
+	@command -v mke2fs >/dev/null || { echo 'mke2fs is required (install e2fsprogs).' >&2; exit 1; }
+	@mkdir -p $(BUILD_DIR)
+	truncate -s 64M $@
+	mke2fs -q -F -t ext2 -b 1024 -I 128 -O filetype,sparse_super,large_file $@
+run: $(ISO) $(DISK_IMAGE)
+	qemu-system-x86_64 -M pc -m 256M -cdrom $(ISO) -drive file=$(DISK_IMAGE),format=raw,if=ide,index=0 -boot d -display gtk -serial stdio -no-reboot -no-shutdown
 clean:
 	rm -rf $(BUILD_DIR)
 -include $(DEPS)
