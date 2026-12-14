@@ -18,6 +18,7 @@ void process_exit_current(int status);
 uint64_t process_current_pid(void);
 uint64_t process_current_tid(void);
 uint64_t process_get_parent_pid(uint64_t pid);
+uint64_t process_brk(uint64_t requested);
 int process_create_user(uint64_t parent_pid, const uint8_t *image,
                         uint64_t image_size, uint8_t priority,
                         uint64_t *pid_out);
