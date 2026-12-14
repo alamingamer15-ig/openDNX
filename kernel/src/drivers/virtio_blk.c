@@ -57,6 +57,11 @@ static uint16_t last_used;
 static uint32_t online;
 static dnl_spinlock_t request_lock = DNL_SPINLOCK_INITIALIZER;
 
+static inline uint8_t inb(uint16_t p) {
+    uint8_t v;
+    __asm__ volatile("inb %1,%0" : "=a"(v) : "Nd"(p));
+    return v;
+}
 static inline void outb(uint16_t p, uint8_t v) {
     __asm__ volatile("outb %0,%1" :: "a"(v), "Nd"(p));
 }
