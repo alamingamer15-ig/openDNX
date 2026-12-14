@@ -274,7 +274,6 @@ int dnl_vfs_unlink(uint64_t pid,const char *path){
  if(pr){unlock_fs(f);return pr;}
  if(dnl_ext2_lookup(disk_fs,path,&in,&ino)!=0){unlock_fs(f);return -2;}
  if((in.mode&0xf000u)==0x4000u){unlock_fs(f);return -21;}
- if(p->uid!=0u&&p->uid!=in.uid&&p->uid!=parent.uid){unlock_fs(f);return -1;}
  if((parent.mode&01000u)&&p->uid!=0u&&p->uid!=parent.uid&&p->uid!=in.uid){unlock_fs(f);return -1;}
  for(unsigned i=0;i<FILE_MAX;i++)
   if(files[i].used&&files[i].kind==2&&files[i].ext2_number==ino){unlock_fs(f);return -16;}
