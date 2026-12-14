@@ -1056,8 +1056,13 @@ static void process_self_test(void) {
         serial_write("[ext2] VFS file creation + reboot-persistence sentinel passed\n");
         serial_write("[ext2] VFS allocated file growth + chmod smoke test passed\n");
     }
-    if (dnl_vfs_self_test() != 0)
+    const int vfs_test_result = dnl_vfs_self_test();
+    if (vfs_test_result != 0) {
+        serial_write("VFS: RAM filesystem self-test stage failed: ");
+        serial_u64((uint64_t)(-vfs_test_result));
+        serial_write("\\n");
         kernel_test_halt("VFS: RAM filesystem self-test failed");
+    }
     serial_write("VFS: RAM filesystem create/read/write/seek/stat/directory/unlink tests passed\n");
 
     const uint64_t image_size = build_process_test_elf();
