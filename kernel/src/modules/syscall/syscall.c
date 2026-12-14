@@ -13,6 +13,7 @@
 #include "drivers/serial/uart16550.h"
 
 #define LINUX_MAX_RW_COUNT 0x7ffff000ull
+#define LINUX_EXEC_IMAGE_MAX (16u * 1024u * 1024u)
 
 static void console_write(const char *data, size_t length) {
     for (size_t i = 0; i < length; ++i) {
@@ -340,7 +341,6 @@ static int64_t linux_sys_init_module(uint64_t user_image,
 }
 
 #define LINUX_MODULE_IMAGE_MAX (512u * 1024u)
-#define LINUX_EXEC_IMAGE_MAX (16u * 1024u * 1024u)
 #define LINUX_S_IFMT  0170000u
 #define LINUX_S_IFREG 0100000u
 
