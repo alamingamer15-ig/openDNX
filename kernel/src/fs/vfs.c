@@ -59,19 +59,41 @@ static node_t *node(int i){return i>=0&&(unsigned)i<NODE_MAX&&nodes[i].used?&nod
 static proc_fds_t *proc(uint64_t pid){for(unsigned i=0;i<PROC_MAX;i++)if(proc_fds[i].used&&proc_fds[i].pid==pid)return &proc_fds[i];return 0;}
 static int child_find(int parent,const char *name){node_t *p=node(parent);if(!p||p->type!=NODE_DIR)return -20;for(int i=p->child;i>=0;i=nodes[i].next)if(nodes[i].used&&eq(nodes[i].name,name))return i;return -2;}
 static int node_alloc(int parent,const char *name,unsigned type,unsigned mode){for(unsigned i=1;i<NODE_MAX;i++)if(!nodes[i].used){node_t *n=&nodes[i];zero(n,sizeof(*n));n->used=n->linked=1;n->type=type;n->mode=mode&07777u;n->uid=0;n->gid=0;n->ino=next_ino++;n->parent=(int16_t)parent;n->child=n->next=-1;scopy(n->name,name,NAME_MAX);node_t *p=node(parent);if(!p||p->type!=NODE_DIR){n->used=0;return -20;}n->next=p->child;p->child=(int16_t)i;return (int)i;}return -28;}
-static int resolve(proc_fds_t *p,const char *path){if(!path||!path[0])return -2;int cur=path[0]=='/'?0:0;const char *s=path;while(*s=='/')s++;while(*s){char part[NAME_MAX+1];size_t n=0;while(s[n]&&s[n]!='/'){if(n>=NAME_MAX)return -36;part[n]=s[n];n++;}part[n]=0;s+=n;while(*s=='/')s++;if(n==1&&part[0]=='.')continue;if(n==2&&part[0]=='.'&&part[1]=='.'){node_t *x=node(cur);if(x&&x->parent>=0)cur=x->parent;continue;}node_t *x=node(cur);if(!x||x->type!=NODE_DIR)return -20;if(!mode_allows(p->uid,p->gid,x->uid,x->gid,x->mode,1u))return -13;cur=child_find(cur,part);if(cur<0)return cur;}if(path[slen(path)-1]=='/'&&node(cur)->type!=NODE_DIR)return -20;(void)p;return cur;}
-/* Resolve relative paths from a directory descriptor and check search
- * permission at each RAM namespace component. Disk mount crossing remains
- * limited to absolute paths until directory file descriptions are unified. */
-static int resolve_from(proc_fds_t *p,int base,const char *path){
- if(!path||!path[0])return -2;
- int cur=path[0]=='/'?0:base;const char *s=path;while(*s=='/')s++;
- while(*s){char part[NAME_MAX+1];size_t n=0;while(s[n]&&s[n]!='/'){if(n>=NAME_MAX)return -36;part[n]=s[n];n++;}part[n]=0;s+=n;while(*s=='/')s++;
+static int resolve(proc_fds_t *p,const char *path){
+ if(!p||!path||!path[0])return -2;
+ int cur=0;const char*s=path;while(*s=='/')s++;
+ while(*s){
+  char part[NAME_MAX+1];size_t n=0;
+  while(s[n]&&s[n]!='/'){if(n>=NAME_MAX)return -36;part[n]=s[n];n++;}
+  part[n]=0;s+=n;while(*s=='/')s++;
+  node_t*x=node(cur);if(!x||x->type!=NODE_DIR)return -20;
+  if(!mode_allows(p->uid,p->gid,x->uid,x->gid,x->mode,1u))return -13;
   if(n==1&&part[0]=='.')continue;
-  if(n==2&&part[0]=='.'&&part[1]=='.'){node_t *x=node(cur);if(x&&x->parent>=0)cur=x->parent;continue;}
-  node_t *x=node(cur);if(!x||x->type!=NODE_DIR)return -20;if(!mode_allows(p->uid,p->gid,x->uid,x->gid,x->mode,1u))return -13;cur=child_find(cur,part);if(cur<0)return cur;
+  if(n==2&&part[0]=='.'&&part[1]=='.'){if(x->parent>=0)cur=x->parent;continue;}
+  cur=child_find(cur,part);if(cur<0)return cur;
  }
- if(path[slen(path)-1]=='/'&&node(cur)->type!=NODE_DIR)return -20;(void)p;return cur;
+ node_t*last=node(cur);
+ if(path[slen(path)-1]=='/'&&(!last||last->type!=NODE_DIR))return -20;
+ return cur;
+}
+/* Resolve relative paths from a directory descriptor and check search
+ * permission before every component, including '.' and '..'. */
+static int resolve_from(proc_fds_t*p,int base,const char*path){
+ if(!p||!path||!path[0])return -2;
+ int cur=path[0]=='/'?0:base;const char*s=path;while(*s=='/')s++;
+ while(*s){
+  char part[NAME_MAX+1];size_t n=0;
+  while(s[n]&&s[n]!='/'){if(n>=NAME_MAX)return -36;part[n]=s[n];n++;}
+  part[n]=0;s+=n;while(*s=='/')s++;
+  node_t*x=node(cur);if(!x||x->type!=NODE_DIR)return -20;
+  if(!mode_allows(p->uid,p->gid,x->uid,x->gid,x->mode,1u))return -13;
+  if(n==1&&part[0]=='.')continue;
+  if(n==2&&part[0]=='.'&&part[1]=='.'){if(x->parent>=0)cur=x->parent;continue;}
+  cur=child_find(cur,part);if(cur<0)return cur;
+ }
+ node_t*last=node(cur);
+ if(path[slen(path)-1]=='/'&&(!last||last->type!=NODE_DIR))return -20;
+ return cur;
 }
 static int parent_path(const char *path,int *parent,char name[NAME_MAX+1]){if(!path||!path[0])return -2;char tmp[256];size_t len=slen(path);if(len>255)return -36;scopy(tmp,path,255);while(len>1&&tmp[len-1]=='/')tmp[--len]=0;if(eq(tmp,"/"))return -16;size_t split=len;while(split&&tmp[split-1]!='/')split--;size_t nl=len-split;if(!nl||nl>NAME_MAX)return -22;scopy(name,tmp+split,nl);if(split==0)*parent=0;else if(split==1)*parent=0;else{tmp[split-1]=0;*parent=0;/* caller resolves parent path */return 1;}return 0;}
 static int resolve_parent(proc_fds_t *p,const char *path,int *parent,char name[NAME_MAX+1]){int r=parent_path(path,parent,name);if(r==1){char tmp[256];size_t len=slen(path);scopy(tmp,path,255);while(len>1&&tmp[len-1]=='/')tmp[--len]=0;size_t split=len;while(split&&tmp[split-1]!='/')split--;tmp[split-1]=0;*parent=resolve(p,tmp);if(*parent<0)return *parent;}else if(r==0&&path[0]!='/')*parent=0;node_t *n=node(*parent);if(!n)return -2;if(n->type!=NODE_DIR)return -20;return 0;}
@@ -354,6 +376,7 @@ int dnl_vfs_chmod(uint64_t pid,const char *path,uint32_t mode){
 }
 int dnl_vfs_fchmod(uint64_t pid,int fd,uint32_t mode){
  uint64_t f=lock_fs();file_t *of=get_file(proc(pid),fd);int r=of?0:-9;
+ if(!r&&of->kind==1)r=-22;
  if(!r&&of->kind==2){
   proc_fds_t *p=proc(pid);
   if(!p)r=-24;
@@ -384,14 +407,26 @@ int dnl_vfs_statat(uint64_t pid,int dirfd,const char *path,uint32_t flags,dnl_li
   if(!(flags&0x1000u))return -2;
   return dnl_vfs_fstat(pid,dirfd,s);
  }
- if(dirfd!=-100&&path[0]!='/')return -95;
- return dnl_vfs_stat(pid,path,s);
+ if(dirfd==-100||path[0]=='/')return dnl_vfs_stat(pid,path,s);
+ uint64_t f=lock_fs();proc_fds_t*p=proc(pid);file_t*df=get_file(p,dirfd);
+ node_t*dn=df&&df->kind==0?node(df->node):0;
+ if(!p||!dn||dn->type!=NODE_DIR){unlock_fs(f);return -20;}
+ int ix=resolve_from(p,df->node,path);int r=ix<0?ix:stat_fill(node(ix),s);
+ unlock_fs(f);return r;
 }
 int dnl_vfs_fchmodat(uint64_t pid,int dirfd,const char *path,uint32_t mode,uint32_t flags){
  if(flags&~0x100u)return -22;
  if(!path||!path[0])return -2;
- if(dirfd!=-100&&path[0]!='/')return -95;
- return dnl_vfs_chmod(pid,path,mode);
+ if(dirfd==-100||path[0]=='/')return dnl_vfs_chmod(pid,path,mode);
+ uint64_t f=lock_fs();proc_fds_t*p=proc(pid);file_t*df=get_file(p,dirfd);
+ node_t*dn=df&&df->kind==0?node(df->node):0;
+ if(!p||!dn||dn->type!=NODE_DIR){unlock_fs(f);return -20;}
+ int ix=resolve_from(p,df->node,path);int r=ix<0?ix:0;
+ if(!r){node_t*n=node(ix);
+  if(p->uid!=0u&&p->uid!=n->uid)r=-1;
+  else{uint32_t updated=mode&07777u;if(p->uid!=0u&&n->gid!=p->gid)updated&=~02000u;n->mode=updated;}
+ }
+ unlock_fs(f);return r;
 }
 
 
