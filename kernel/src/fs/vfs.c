@@ -388,18 +388,43 @@ int dnl_vfs_pipe2(uint64_t pid,uint32_t flags,int descriptors[2]){
  p->fds[fd0]=(int16_t)fi0;p->fds[fd1]=(int16_t)fi1;descriptors[0]=fd0;descriptors[1]=fd1;
  unlock_fs(f);return 0;
 }
-int dnl_vfs_self_test(void){static const char text[]="VFS-OK";char copy[sizeof(text)];dnl_linux_stat_t st;int64_t fd=dnl_vfs_open(1,"/tmp/vfs-test",DNL_VFS_O_CREAT|DNL_VFS_O_TRUNC|DNL_VFS_O_RDWR,0644);if(fd<3)return -1;if(dnl_vfs_write(1,(int)fd,text,sizeof(text))!=(int64_t)sizeof(text)||dnl_vfs_lseek(1,(int)fd,0,0)!=0||dnl_vfs_read(1,(int)fd,copy,sizeof(copy))!=(int64_t)sizeof(copy))return -1;for(size_t i=0;i<sizeof(text);i++)if(copy[i]!=text[i])return -1;if(dnl_vfs_fstat(1,(int)fd,&st)||st.st_size!=(int64_t)sizeof(text))return -1;if(dnl_vfs_chmod(1,"/tmp/vfs-test",0600)||dnl_vfs_stat(1,"/tmp/vfs-test",&st)||(st.st_mode&07777u)!=0600u)return -1;if(dnl_vfs_fchmodat(1,-100,"/tmp/vfs-test",0604,0)||dnl_vfs_statat(1,-100,"/tmp/vfs-test",0,&st)||(st.st_mode&07777u)!=0604u)return -1;if(dnl_vfs_fchmod(1,(int)fd,0640)||dnl_vfs_fstat(1,(int)fd,&st)||(st.st_mode&07777u)!=0640u)return -1;uint32_t old_mask=dnl_vfs_umask(1,0077);int64_t masked=dnl_vfs_open(1,"/tmp/umask-test",DNL_VFS_O_CREAT|DNL_VFS_O_RDWR,0666);if(masked<3)return -1;if(dnl_vfs_fstat(1,(int)masked,&st)||(st.st_mode&07777u)!=0600u)return -1;dnl_vfs_umask(1,old_mask);if(dnl_vfs_close(1,(int)masked)||dnl_vfs_unlink(1,"/tmp/umask-test"))return -1;
- if(dnl_vfs_process_set_credentials(1,1000u,1000u)!=0)return -1;
+int dnl_vfs_self_test(void){
+ static const char payload[]="VFS-OK";
+ char copy[sizeof(payload)];
+ dnl_linux_stat_t st;
+ int64_t fd=dnl_vfs_open(1,"/tmp/vfs-test",DNL_VFS_O_CREAT|DNL_VFS_O_TRUNC|DNL_VFS_O_RDWR,0644u);
+ if(fd<3)return -1;
+ if(dnl_vfs_write(1,(int)fd,payload,sizeof(payload))!=(int64_t)sizeof(payload)||
+    dnl_vfs_lseek(1,(int)fd,0,0)!=0||
+    dnl_vfs_read(1,(int)fd,copy,sizeof(copy))!=(int64_t)sizeof(copy))return -2;
+ for(size_t i=0;i<sizeof(payload);i++)if(copy[i]!=payload[i])return -3;
+ if(dnl_vfs_fstat(1,(int)fd,&st)||st.st_size!=(int64_t)sizeof(payload))return -4;
+ if(dnl_vfs_chmod(1,"/tmp/vfs-test",0600u)||
+    dnl_vfs_stat(1,"/tmp/vfs-test",&st)||(st.st_mode&07777u)!=0600u)return -5;
+ if(dnl_vfs_fchmodat(1,-100,"/tmp/vfs-test",0604u,0)||
+    dnl_vfs_statat(1,-100,"/tmp/vfs-test",0,&st)||(st.st_mode&07777u)!=0604u)return -6;
+ if(dnl_vfs_fchmod(1,(int)fd,0640u)||
+    dnl_vfs_fstat(1,(int)fd,&st)||(st.st_mode&07777u)!=0640u)return -7;
+ uint32_t old_mask=dnl_vfs_umask(1,0077u);
+ int64_t masked=dnl_vfs_open(1,"/tmp/umask-test",DNL_VFS_O_CREAT|DNL_VFS_O_RDWR,0666u);
+ if(masked<3)return -8;
+ if(dnl_vfs_fstat(1,(int)masked,&st)||(st.st_mode&07777u)!=0600u)return -9;
+ dnl_vfs_umask(1,old_mask);
+ if(dnl_vfs_close(1,(int)masked)||dnl_vfs_unlink(1,"/tmp/umask-test"))return -10;
+ if(dnl_vfs_process_set_credentials(1,1000u,1000u)!=0)return -11;
  int64_t owned=dnl_vfs_open(1,"/tmp/owned-mode-test",DNL_VFS_O_CREAT|DNL_VFS_O_EXCL|DNL_VFS_O_RDWR,0600u);
- if(owned<3||dnl_vfs_fstat(1,(int)owned,&st)!=0||st.st_uid!=1000u||(st.st_mode&0777u)!=0600u)return -1;
- if(dnl_vfs_process_set_credentials(1,1001u,1001u)!=0)return -1;
- if(dnl_vfs_fchmod(1,(int)owned,0644u)!=-1||
-    dnl_vfs_open(1,"/tmp/owned-mode-test",DNL_VFS_O_RDONLY,0u)!=-13)return -1;
- if(dnl_vfs_process_set_credentials(1,1000u,1000u)!=0||
-    dnl_vfs_fchmod(1,(int)owned,0640u)!=0||
-    dnl_vfs_close(1,(int)owned)!=0||
-    dnl_vfs_unlink(1,"/tmp/owned-mode-test")!=0)return -1;
- if(dnl_vfs_process_set_credentials(1,0u,0u)!=0||
-    dnl_vfs_close(1,(int)fd)||dnl_vfs_mkdir(1,"/tmp/d",0755)||
-    dnl_vfs_rmdir(1,"/tmp/d")||dnl_vfs_unlink(1,"/tmp/vfs-test"))return -1;
- return 0;}
+ if(owned<3||dnl_vfs_fstat(1,(int)owned,&st)!=0||st.st_uid!=1000u||(st.st_mode&0777u)!=0600u)return -12;
+ if(dnl_vfs_process_set_credentials(1,1001u,1001u)!=0)return -13;
+ if(dnl_vfs_fchmod(1,(int)owned,0644u)!=-1)return -14;
+ if(dnl_vfs_open(1,"/tmp/owned-mode-test",DNL_VFS_O_RDONLY,0u)!=-13)return -15;
+ if(dnl_vfs_process_set_credentials(1,1000u,1000u)!=0)return -16;
+ if(dnl_vfs_fchmod(1,(int)owned,0640u)!=0)return -17;
+ if(dnl_vfs_close(1,(int)owned)!=0)return -18;
+ if(dnl_vfs_unlink(1,"/tmp/owned-mode-test")!=0)return -19;
+ if(dnl_vfs_process_set_credentials(1,0u,0u)!=0)return -20;
+ if(dnl_vfs_close(1,(int)fd)!=0)return -21;
+ if(dnl_vfs_mkdir(1,"/tmp/d",0755u)!=0)return -22;
+ if(dnl_vfs_rmdir(1,"/tmp/d")!=0)return -23;
+ if(dnl_vfs_unlink(1,"/tmp/vfs-test")!=0)return -24;
+ return 0;
+}
