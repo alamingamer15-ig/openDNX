@@ -919,7 +919,41 @@ static void process_self_test(void) {
             dnl_vfs_stat(1, "/readme.txt", &disk_status) != 0 ||
             (disk_status.st_mode & 07777u) != original_mode)
             kernel_test_halt("ext2: persistent test cleanup failed");
-        serial_write("[ext2] VFS disk write + chmod smoke test passed\n");
+        /* Force the file past its first 1 KiB ext2 block. This verifies that
+         * allocation updates the bitmap, inode pointers, counters, and size,
+         * rather than merely overwriting an existing data block. */
+        static char growth_payload[1300];
+        for (size_t i = 0; i < sizeof(growth_payload); ++i)
+            growth_payload[i] = (char)('A' + (i % 26u));
+        disk_fd = dnl_vfs_open(1, "/readme.txt", DNL_VFS_O_RDWR, 0);
+        if (disk_fd < 3)
+            kernel_test_halt("ext2: growth test open failed");
+        if (dnl_vfs_lseek(1, (int)disk_fd, 0, 2) !=
+                (int64_t)(sizeof(expected_disk_text) - 1u) ||
+            dnl_vfs_write(1, (int)disk_fd, growth_payload,
+                          sizeof(growth_payload)) !=
+                (int64_t)sizeof(growth_payload) ||
+            dnl_vfs_fstat(1, (int)disk_fd, &disk_status) != 0 ||
+            disk_status.st_size !=
+                (int64_t)(sizeof(expected_disk_text) - 1u +
+                          sizeof(growth_payload)) ||
+            dnl_vfs_lseek(1, (int)disk_fd,
+                          (int64_t)(sizeof(expected_disk_text) - 1u +
+                                    sizeof(growth_payload) - 16u), 0) < 0)
+            kernel_test_halt("ext2: allocated file growth failed");
+        char growth_verify[16];
+        if (dnl_vfs_read(1, (int)disk_fd, growth_verify,
+                         sizeof(growth_verify)) !=
+                (int64_t)sizeof(growth_verify))
+            kernel_test_halt("ext2: grown file readback failed");
+        for (size_t i = 0; i < sizeof(growth_verify); ++i)
+            if (growth_verify[i] !=
+                growth_payload[sizeof(growth_payload) -
+                               sizeof(growth_verify) + i])
+                kernel_test_halt("ext2: grown file contents mismatch");
+        if (dnl_vfs_close(1, (int)disk_fd) != 0)
+            kernel_test_halt("ext2: growth test close failed");
+        serial_write("[ext2] VFS allocated file growth + chmod smoke test passed\\n");
     }
     if (dnl_vfs_self_test() != 0)
         kernel_test_halt("VFS: RAM filesystem self-test failed");
