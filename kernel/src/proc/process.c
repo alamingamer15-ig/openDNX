@@ -525,8 +525,25 @@ _Noreturn void process_exit_current(int status) {
     /* Linux exit_group semantics: stop sibling tasks before publishing exit. */
     dnl_thread_terminate_process(pid);
 
-    const uint64_t flags = irq_save();
+    uint64_t flags = irq_save();
     process_t *process = find_process(pid);
+    if (!process || process->state != PROCESS_RUNNING) {
+        irq_restore(flags);
+        for (;;) __asm__ volatile("cli; hlt");
+    }
+    const uint64_t current_task = scheduler_current_id();
+    const uint64_t leader_task = process->task_id;
+    irq_restore(flags);
+
+    /* exit_group from a non-leader thread must also stop the leader task. */
+    if (leader_task && leader_task != current_task) {
+        (void)scheduler_terminate_task(leader_task);
+        while (!scheduler_task_stopped(leader_task))
+            __asm__ volatile("pause");
+    }
+
+    flags = irq_save();
+    process = find_process(pid);
     if (!process || process->state != PROCESS_RUNNING) {
         irq_restore(flags);
         for (;;) __asm__ volatile("cli; hlt");
