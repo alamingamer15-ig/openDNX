@@ -49,6 +49,37 @@ static void serial_write(const char *text);
 static void screen_console_char(char value);
 static dnl_ext2_fs_t root_ext2;
 
+static int ext2_vfs_write_chmod_self_test(void) {
+    uint8_t original[128], verify[128];
+    dnl_linux_stat_t before, after;
+    if (dnl_vfs_process_init(1u) != 0)
+        return -1;
+    int64_t fd = dnl_vfs_open(1u, "/readme.txt",
+                              DNL_VFS_O_RDWR, 0u);
+    if (fd < 3)
+        return -1;
+    int64_t length = dnl_vfs_read(1u, (int)fd, original,
+                                  sizeof(original));
+    if (length <= 0 ||
+        dnl_vfs_fstat(1u, (int)fd, &before) != 0 ||
+        dnl_vfs_lseek(1u, (int)fd, 0, 0) != 0 ||
+        dnl_vfs_write(1u, (int)fd, original, (size_t)length) != length ||
+        dnl_vfs_lseek(1u, (int)fd, 0, 0) != 0 ||
+        dnl_vfs_read(1u, (int)fd, verify, (size_t)length) != length)
+        return -1;
+    for (int64_t i = 0; i < length; ++i)
+        if (original[i] != verify[i])
+            return -1;
+    if (dnl_vfs_fchmod(1u, (int)fd, 0640u) != 0 ||
+        dnl_vfs_fstat(1u, (int)fd, &after) != 0 ||
+        (after.st_mode & 07777u) != 0640u ||
+        dnl_vfs_fchmod(1u, (int)fd, before.st_mode & 07777u) != 0 ||
+        dnl_vfs_close(1u, (int)fd) != 0)
+        return -1;
+    dnl_vfs_process_close_all(1u);
+    return 0;
+}
+
 static void linux_module_inspector_self_test(void) {
     dnl_linux_module_info_t info;
     const uint8_t short_image[8] = {0};
@@ -1746,8 +1777,14 @@ _Noreturn void kernel_main(const dnl_boot_info_t *info) {
             }
         }
         if (mounted) {
-            if (dnl_vfs_init() == 0 && dnl_vfs_mount_ext2(&root_ext2) == 0)
+            if (dnl_vfs_init() == 0 &&
+                dnl_vfs_mount_ext2(&root_ext2) == 0) {
                 serial_write("[VFS] ext2 root backend attached\n");
+                if (ext2_vfs_write_chmod_self_test() == 0)
+                    serial_write("[ext2] VFS persistent write + chmod test passed\n");
+                else
+                    kernel_test_halt("ext2: VFS write/chmod smoke test failed");
+            }
         } else {
             serial_write("[ext2] no supported ext2 filesystem found\n");
         }
