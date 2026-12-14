@@ -287,7 +287,7 @@ uint32_t dnl_thread_count(uint64_t owner_pid) {
     uint32_t count = 0;
     const uint64_t flags = irq_save();
     for (uint32_t i = 0; i < DNL_THREAD_MAX; ++i)
-        if (threads[i].state != THREAD_FREE &&
+        if (threads[i].state == THREAD_RUNNING &&
             threads[i].owner_pid == owner_pid)
             ++count;
     irq_restore(flags);
