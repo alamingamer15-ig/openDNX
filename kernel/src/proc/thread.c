@@ -1,4 +1,5 @@
 #include "proc/thread.h"
+#include "arch/x86_64/user_mode.h"
 #include "cpu/local.h"
 
 #include "proc/process.h"
@@ -18,8 +19,11 @@ typedef struct {
     int exit_code;
     dnl_thread_entry_t entry;
     void *argument;
+    dnl_x86_64_syscall_frame_t user_frame;
     uint8_t kernel_stack[8192] __attribute__((aligned(16)));
 } thread_record_t;
+
+extern void dnl_x86_64_enter_user_context(const dnl_x86_64_syscall_frame_t *frame);
 
 static thread_record_t threads[DNL_THREAD_MAX];
 
@@ -65,6 +69,58 @@ static void thread_trampoline(void *argument) {
         thread->state = THREAD_EXITED;
     }
     irq_restore(flags);
+}
+
+
+static void thread_user_context_entry(void *argument) {
+    const dnl_x86_64_syscall_frame_t *frame =
+        (const dnl_x86_64_syscall_frame_t *)argument;
+    if (!frame) return;
+    dnl_x86_64_enter_user_context(frame);
+}
+
+int dnl_thread_create_user_context(uint64_t owner_pid,
+                                   const dnl_x86_64_syscall_frame_t *frame,
+                                   uint8_t priority, uint64_t *tid_out) {
+    if (!owner_pid || !frame || !tid_out) return -1;
+    dnl_address_space_t *space = process_get_address_space(owner_pid);
+    if (!space) return -1;
+    const uint64_t flags = irq_save();
+    thread_record_t *thread = 0;
+    for (uint32_t i=0;i<DNL_THREAD_MAX;i++)
+        if (threads[i].state==THREAD_FREE) { thread=&threads[i]; break; }
+    if (!thread) { irq_restore(flags); return -1; }
+    thread->owner_pid=owner_pid;
+    thread->state=THREAD_RUNNING;
+    thread->exit_code=0;
+    thread->user_frame=*frame;
+    thread->entry=thread_user_context_entry;
+    thread->argument=&thread->user_frame;
+    const uint64_t affinity=1ull<<scheduler_current_cpu_id();
+    const int task_id=scheduler_create_task(thread_trampoline,thread,priority,affinity);
+    if(task_id<0 || scheduler_configure_task((uint64_t)task_id,space,
+       (uint64_t)(uintptr_t)(thread->kernel_stack+sizeof(thread->kernel_stack)))!=0){
+        if(task_id>0)(void)scheduler_terminate_task((uint64_t)task_id);
+        thread->state=THREAD_FREE;thread->owner_pid=0;thread->entry=0;thread->argument=0;
+        irq_restore(flags);return -1;
+    }
+    thread->tid=(uint64_t)task_id;*tid_out=thread->tid;
+    if(scheduler_set_affinity((uint64_t)task_id,cpu_local_online_mask())!=0){
+        *tid_out=0;(void)scheduler_terminate_task((uint64_t)task_id);
+        thread->state=THREAD_FREE;thread->tid=0;thread->owner_pid=0;
+        thread->entry=0;thread->argument=0;irq_restore(flags);return -1;
+    }
+    irq_restore(flags);return 0;
+}
+
+_Noreturn void dnl_thread_exit_current(int status) {
+    const uint64_t tid=scheduler_current_id();
+    const uint64_t flags=irq_save();
+    thread_record_t *thread=find_thread(tid);
+    if(thread){thread->exit_code=status;thread->state=THREAD_EXITED;}
+    irq_restore(flags);
+    scheduler_exit_current();
+    __builtin_unreachable();
 }
 
 int dnl_thread_create(uint64_t owner_pid, dnl_thread_entry_t entry,
