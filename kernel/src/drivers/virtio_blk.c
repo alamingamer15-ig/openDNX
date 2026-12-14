@@ -156,7 +156,7 @@ int dnl_virtio_blk_init(void) {
     if (online) return 0;
     for (uint32_t i = 0; i < dnl_pci_device_count(); ++i) {
         dnl_pci_device_t candidate;
-        dnl_pci_bar_t bar;
+        dnl_pci_bar_t bar = {0};
         if (dnl_pci_device_get(i, &candidate) != 0 ||
             candidate.vendor_id != VIRTIO_VENDOR ||
             candidate.device_id != VIRTIO_BLK_DEVICE) continue;
