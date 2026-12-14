@@ -48,13 +48,13 @@ set_config CONFIG_FEATURE_EDITING n
 set_config CONFIG_FEATURE_SH_STANDALONE y
 set_config CONFIG_EXTRA_LDFLAGS '"-Wl,-Ttext-segment=0x100000000"'
 
-yes "" | make oldconfig >/dev/null
+make oldconfig </dev/null >/dev/null
 make -j"$(nproc)" CC=musl-gcc
 
 install -m 0755 busybox "${OUTPUT}"
 
 readelf -h "${OUTPUT}" | grep -q 'Type:.*EXEC'
-readelf -h "${OUTPUT}" | grep -Eq 'Entry point address: +0x1[0-9a-fA-F]{9,}'
+readelf -h "${OUTPUT}" | grep -Eq 'Entry point address: +0x1[0-9a-fA-F]{8,}'
 if readelf -l "${OUTPUT}" | grep -Eq 'INTERP|DYNAMIC'; then
     echo "BusyBox must be a static executable without a dynamic linker." >&2
     exit 1
