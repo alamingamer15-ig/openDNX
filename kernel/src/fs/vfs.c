@@ -76,6 +76,34 @@ static int resolve_from(proc_fds_t *p,int base,const char *path){
 static int parent_path(const char *path,int *parent,char name[NAME_MAX+1]){if(!path||!path[0])return -2;char tmp[256];size_t len=slen(path);if(len>255)return -36;scopy(tmp,path,255);while(len>1&&tmp[len-1]=='/')tmp[--len]=0;if(eq(tmp,"/"))return -16;size_t split=len;while(split&&tmp[split-1]!='/')split--;size_t nl=len-split;if(!nl||nl>NAME_MAX)return -22;scopy(name,tmp+split,nl);if(split==0)*parent=0;else if(split==1)*parent=0;else{tmp[split-1]=0;*parent=0;/* caller resolves parent path */return 1;}return 0;}
 static int resolve_parent(proc_fds_t *p,const char *path,int *parent,char name[NAME_MAX+1]){int r=parent_path(path,parent,name);if(r==1){char tmp[256];size_t len=slen(path);scopy(tmp,path,255);while(len>1&&tmp[len-1]=='/')tmp[--len]=0;size_t split=len;while(split&&tmp[split-1]!='/')split--;tmp[split-1]=0;*parent=resolve(p,tmp);if(*parent<0)return *parent;}else if(r==0&&path[0]!='/')*parent=0;node_t *n=node(*parent);if(!n)return -2;if(n->type!=NODE_DIR)return -20;return 0;}
 
+/* Check execute/search permission on every ext2 directory traversed by
+ * an absolute path. Looking up each growing prefix keeps ext2's own '..'
+ * semantics while ensuring a denied parent cannot be bypassed by a full path. */
+static int ext2_check_search(proc_fds_t*p,const char*path){
+ if(!p||!disk_fs||!path||path[0]!='/')return -22;
+ dnl_ext2_inode_t current,next;uint32_t ino;
+ if(dnl_ext2_lookup(disk_fs,"/",&current,&ino)!=0)return -5;
+ const char*s=path;while(*s=='/')s++;
+ char prefix[256]="/";
+ while(*s){
+  if((current.mode&0xf000u)!=0x4000u)return -20;
+  if(!mode_allows(p->uid,p->gid,current.uid,current.gid,current.mode,1u))return -13;
+  char part[256];size_t n=0;
+  while(s[n]&&s[n]!='/'){if(n>=255u)return -36;part[n]=s[n];n++;}
+  part[n]=0;s+=n;while(*s=='/')s++;
+  size_t plen=slen(prefix);
+  if(plen>1)prefix[plen++]='/';
+  if(plen+n>255u)return -36;
+  for(size_t i=0;i<n;i++)prefix[plen+i]=part[i];
+  prefix[plen+n]=0;
+  if(dnl_ext2_lookup(disk_fs,prefix,&next,&ino)!=0)return -2;
+  current=next;
+ }
+ if((current.mode&0xf000u)==0x4000u&&
+    !mode_allows(p->uid,p->gid,current.uid,current.gid,current.mode,1u))return -13;
+ return 0;
+}
+
 /* Split an absolute disk path and verify the ext2 parent directory.
  * Creation requires both write and search permission on that directory. */
 static int ext2_parent_for_create(proc_fds_t*p,const char*path,
@@ -86,6 +114,7 @@ static int ext2_parent_for_create(proc_fds_t*p,const char*path,
  size_t split=len;while(split&&tmp[split-1]!='/')split--;
  if(split==len)return -22;
  if(split<=1){tmp[0]='/';tmp[1]=0;}else tmp[split-1]=0;
+ int search=ext2_check_search(p,tmp);if(search)return search;
  if(dnl_ext2_lookup(disk_fs,tmp,parent,parent_ino)!=0)return -2;
  if((parent->mode&0xf000u)!=0x4000u)return -20;
  if(!mode_allows(p->uid,p->gid,parent->uid,parent->gid,parent->mode,3u))return -13;
@@ -150,6 +179,8 @@ int64_t dnl_vfs_openat(uint64_t pid,int dirfd,const char *path,uint32_t flags,ui
  int ix=resolve_from(p,base,path);
  dnl_ext2_inode_t disk_inode;uint32_t disk_ino=0;int disk_file=0,created_disk=0;
  if(ix==-2&&disk_fs&&path[0]=='/'){
+  int search=ext2_check_search(p,path);
+  if(search&&search!=-2){unlock_fs(f);return search;}
   int found=dnl_ext2_lookup(disk_fs,path,&disk_inode,&disk_ino)==0;
   if(!found&&(flags&DNL_VFS_O_CREAT)){
    dnl_ext2_inode_t parent;uint32_t parent_ino=0;
@@ -259,7 +290,11 @@ int dnl_vfs_fstat(uint64_t pid,int fd,dnl_linux_stat_t *s){
 }
 int dnl_vfs_stat(uint64_t pid,const char *path,dnl_linux_stat_t *s){
  uint64_t f=lock_fs();proc_fds_t *p=proc(pid);int ix=p?resolve(p,path):-24;int r=ix<0?ix:stat_fill(node(ix),s);
- if(r==-2&&disk_fs&&path&&path[0]=='/'&&s){dnl_ext2_inode_t in;uint32_t ino=0;if(dnl_ext2_lookup(disk_fs,path,&in,&ino)==0){zero(s,sizeof(*s));s->st_dev=2;s->st_ino=ino;s->st_nlink=in.links;s->st_mode=in.mode;s->st_uid=in.uid;s->st_gid=in.gid;s->st_size=in.size;s->st_blksize=disk_fs->block_size;s->st_blocks=in.blocks;r=0;}}
+ if(r==-2&&disk_fs&&path&&path[0]=='/'&&s){
+  int search=ext2_check_search(p,path);
+  if(search)r=search;
+  dnl_ext2_inode_t in;uint32_t ino=0;
+  if(!search&&dnl_ext2_lookup(disk_fs,path,&in,&ino)==0){zero(s,sizeof(*s));s->st_dev=2;s->st_ino=ino;s->st_nlink=in.links;s->st_mode=in.mode;s->st_uid=in.uid;s->st_gid=in.gid;s->st_size=in.size;s->st_blksize=disk_fs->block_size;s->st_blocks=in.blocks;r=0;}}
  unlock_fs(f);return r;
 }
 int64_t dnl_vfs_getdents64(uint64_t pid,int fd,void *buf,size_t count){if(!buf&&count)return -14;uint64_t f=lock_fs();file_t *of=get_file(proc(pid),fd);if(!of){unlock_fs(f);return -9;}if(of->kind==1){unlock_fs(f);return -20;}node_t *dir=node(of->node);if(!dir||dir->type!=NODE_DIR){unlock_fs(f);return -20;}proc_fds_t *p=proc(pid);if(!p||!mode_allows(p->uid,p->gid,dir->uid,dir->gid,dir->mode,5u)){unlock_fs(f);return -13;}size_t used=0;uint64_t ordinal=0;int ix=dir->child;while(ix>=0&&ordinal<of->offset){ix=nodes[ix].next;ordinal++;}while(ix>=0){node_t *n=node(ix);size_t nl=slen(n->name),reclen=(sizeof(linux_dirent64_t)+nl+1+7)&~(size_t)7;if(reclen>count-used){if(!used){unlock_fs(f);return -22;}break;}linux_dirent64_t *d=(linux_dirent64_t*)((uint8_t*)buf+used);zero(d,reclen);d->ino=n->ino;d->off=(int64_t)(ordinal+1);d->reclen=(uint16_t)reclen;d->type=n->type==NODE_DIR?4:8;scopy(d->name,n->name,nl);used+=reclen;ordinal++;ix=n->next;}of->offset=ordinal;unlock_fs(f);return (int64_t)used;}
@@ -307,6 +342,8 @@ int dnl_vfs_chmod(uint64_t pid,const char *path,uint32_t mode){
   if(p->uid!=0u&&p->uid!=n->uid)r=-1;
   else{uint32_t updated=mode&07777u;if(p->uid!=0u&&n->gid!=p->gid)updated&=~02000u;n->mode=updated;}
  }else if(r==-2&&disk_fs&&path&&path[0]=='/'){
+  int search=ext2_check_search(p,path);
+  if(search){unlock_fs(f);return search;}
   dnl_ext2_inode_t in;uint32_t ino=0;
   if(dnl_ext2_lookup(disk_fs,path,&in,&ino)==0){
    if(p->uid!=0u&&p->uid!=in.uid)r=-1;
