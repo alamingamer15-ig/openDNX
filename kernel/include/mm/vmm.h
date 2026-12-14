@@ -38,6 +38,7 @@ int vmm_protect_page(uint64_t virtual_address, uint64_t flags);
 uint64_t vmm_translate(uint64_t virtual_address);
 
 int vmm_address_space_create(dnl_address_space_t *space);
+int vmm_address_space_clone(const dnl_address_space_t *source, dnl_address_space_t *destination);
 int vmm_address_space_add_region(dnl_address_space_t *space,
                                  uint64_t start, uint64_t length,
                                  uint64_t flags);
