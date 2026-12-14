@@ -735,6 +735,108 @@ void vmm_activate_kernel(void) {
 }
 
 
+
+int vmm_address_space_protect_page(dnl_address_space_t *space, uint64_t va, uint64_t flags) {
+    if (!space || (va & 0xfffu) || va < DNL_USER_VIRTUAL_BASE ||
+        va >= DNL_USER_VIRTUAL_LIMIT ||
+        (flags & ~(DNL_VM_PRESENT|DNL_VM_USER|DNL_VM_WRITABLE|DNL_VM_NOCACHE|DNL_VM_EXECUTABLE)) ||
+        !(flags & DNL_VM_PRESENT) || !(flags & DNL_VM_USER)) return -1;
+    uint64_t lf=dnl_spin_lock_irqsave(&vmm_lock);
+    uint64_t rp=__atomic_load_n(&space->root_physical,__ATOMIC_ACQUIRE);
+    if(!rp || (__atomic_load_n(&space->reserved,__ATOMIC_ACQUIRE)&DNL_VM_SPACE_DESTROYING)){
+        dnl_spin_unlock_irqrestore(&vmm_lock,lf); return -1;
+    }
+    page_walk_t w;
+    if(walk_page((uint64_t *)(uintptr_t)rp,va,0,&w)!=0 ||
+       !(*w.pte&PAGE_PRESENT) || !(*w.pte&PAGE_USER)){
+        dnl_spin_unlock_irqrestore(&vmm_lock,lf); return -1;
+    }
+    uint64_t e=*w.pte;
+    e &= ~(PAGE_WRITABLE|PAGE_NOCACHE|PAGE_NX);
+    if(flags&DNL_VM_WRITABLE)e|=PAGE_WRITABLE;
+    if(flags&DNL_VM_NOCACHE)e|=PAGE_NOCACHE;
+    if(nx_enabled && !(flags&DNL_VM_EXECUTABLE))e|=PAGE_NX;
+    *w.pte=e;
+    int rc=tlb_shootdown(rp,va,0);
+    dnl_spin_unlock_irqrestore(&vmm_lock,lf);
+    return rc;
+}
+
+int vmm_address_space_remove_region(dnl_address_space_t *space,uint64_t start,uint64_t length){
+    if(!space||!length||(start&0xfffu)||(length&0xfffu)||start<DNL_USER_VIRTUAL_BASE||
+       length>UINT64_MAX-start||start+length>DNL_USER_VIRTUAL_LIMIT)return -1;
+    uint64_t end=start+length; dnl_vm_region_t old={0}; uint32_t ix=DNL_VM_MAX_REGIONS;
+    uint64_t lf=dnl_spin_lock_irqsave(&vmm_lock);
+    for(uint32_t i=0;i<space->region_count;i++)if(start>=space->regions[i].start&&end<=space->regions[i].end){ix=i;old=space->regions[i];break;}
+    if(ix==DNL_VM_MAX_REGIONS || (start>old.start&&end<old.end&&space->region_count>=DNL_VM_MAX_REGIONS)){
+        dnl_spin_unlock_irqrestore(&vmm_lock,lf);return -1;
+    }
+    dnl_spin_unlock_irqrestore(&vmm_lock,lf);
+    for(uint64_t p=start;p<end;p+=DNL_PAGE_SIZE)
+        if(vmm_address_space_translate(space,p)&&vmm_address_space_unmap_page(space,p)!=0)return -1;
+    lf=dnl_spin_lock_irqsave(&vmm_lock);
+    if(ix>=space->region_count||space->regions[ix].start!=old.start||space->regions[ix].end!=old.end){dnl_spin_unlock_irqrestore(&vmm_lock,lf);return -1;}
+    if(start==old.start&&end==old.end){for(uint32_t i=ix+1;i<space->region_count;i++)space->regions[i-1]=space->regions[i];--space->region_count;}
+    else if(start==old.start)space->regions[ix].start=end;
+    else if(end==old.end)space->regions[ix].end=start;
+    else{for(uint32_t i=space->region_count;i>ix+1;i--)space->regions[i]=space->regions[i-1];space->regions[ix].end=start;space->regions[ix+1]=(dnl_vm_region_t){end,old.end,old.flags};++space->region_count;}
+    dnl_spin_unlock_irqrestore(&vmm_lock,lf);return 0;
+}
+
+int vmm_address_space_resize_region(dnl_address_space_t *space,uint64_t start,uint64_t oldlen,uint64_t newlen,uint64_t flags){
+    if(!space||(start&0xfffu)||(oldlen&0xfffu)||(newlen&0xfffu)||start<DNL_USER_VIRTUAL_BASE||
+       newlen>DNL_USER_VIRTUAL_LIMIT-start||(flags&~(DNL_VM_USER|DNL_VM_WRITABLE|DNL_VM_EXECUTABLE|DNL_VM_NOCACHE|DNL_VM_DEMAND_ZERO))||
+       !(flags&DNL_VM_USER)||!(flags&DNL_VM_DEMAND_ZERO))return -1;
+    if(!oldlen)return newlen?vmm_address_space_add_region(space,start,newlen,flags):0;
+    if(!newlen)return vmm_address_space_remove_region(space,start,oldlen);
+    uint64_t oldend=start+oldlen,newend=start+newlen;
+    if(newlen<oldlen)return vmm_address_space_remove_region(space,newend,oldend-newend);
+    uint64_t lf=dnl_spin_lock_irqsave(&vmm_lock);int found=-1;
+    for(uint32_t i=0;i<space->region_count;i++){
+        if(space->regions[i].start==start&&space->regions[i].end==oldend){found=(int)i;continue;}
+        if(start<space->regions[i].end&&newend>space->regions[i].start){dnl_spin_unlock_irqrestore(&vmm_lock,lf);return -1;}
+    }
+    if(found<0){dnl_spin_unlock_irqrestore(&vmm_lock,lf);return -1;}
+    space->regions[found].end=newend;space->regions[found].flags=flags;
+    dnl_spin_unlock_irqrestore(&vmm_lock,lf);return 0;
+}
+
+int vmm_address_space_protect_region(dnl_address_space_t *space,uint64_t start,uint64_t length,uint64_t flags){
+    if(!space||!length||(start&0xfffu)||(length&0xfffu)||start<DNL_USER_VIRTUAL_BASE||
+       length>DNL_USER_VIRTUAL_LIMIT-start||(flags&~(DNL_VM_WRITABLE|DNL_VM_EXECUTABLE|DNL_VM_NOCACHE))||
+       ((flags&(DNL_VM_WRITABLE|DNL_VM_EXECUTABLE))==(DNL_VM_WRITABLE|DNL_VM_EXECUTABLE)))return -1;
+    uint64_t end=start+length;dnl_vm_region_t old={0};uint32_t ix=DNL_VM_MAX_REGIONS;
+    uint64_t lf=dnl_spin_lock_irqsave(&vmm_lock);
+    for(uint32_t i=0;i<space->region_count;i++)if(start>=space->regions[i].start&&end<=space->regions[i].end){ix=i;old=space->regions[i];break;}
+    if(ix==DNL_VM_MAX_REGIONS){dnl_spin_unlock_irqrestore(&vmm_lock,lf);return -1;}
+    uint32_t extra=(start>old.start)+(end<old.end);
+    if(space->region_count+extra>DNL_VM_MAX_REGIONS){dnl_spin_unlock_irqrestore(&vmm_lock,lf);return -1;}
+    dnl_spin_unlock_irqrestore(&vmm_lock,lf);
+    for(uint64_t p=start;p<end;p+=DNL_PAGE_SIZE)if(vmm_address_space_translate(space,p)){
+        if(vmm_address_space_protect_page(space,p,DNL_VM_PRESENT|DNL_VM_USER|flags)!=0)return -1;
+    }
+    lf=dnl_spin_lock_irqsave(&vmm_lock);
+    if(ix>=space->region_count||space->regions[ix].start!=old.start||space->regions[ix].end!=old.end){dnl_spin_unlock_irqrestore(&vmm_lock,lf);return -1;}
+    uint64_t nf=(old.flags&(DNL_VM_USER|DNL_VM_DEMAND_ZERO))|flags;
+    if(!extra)space->regions[ix].flags=nf;
+    else if(start==old.start){
+        for(uint32_t i=space->region_count;i>ix+1;i--)space->regions[i]=space->regions[i-1];
+        space->regions[ix]=(dnl_vm_region_t){start,end,nf};
+        space->regions[ix+1]=(dnl_vm_region_t){end,old.end,old.flags};++space->region_count;
+    }else if(end==old.end){
+        for(uint32_t i=space->region_count;i>ix+1;i--)space->regions[i]=space->regions[i-1];
+        space->regions[ix]=(dnl_vm_region_t){old.start,start,old.flags};
+        space->regions[ix+1]=(dnl_vm_region_t){start,end,nf};++space->region_count;
+    }else{
+        for(uint32_t i=space->region_count;i>ix+2;i--)space->regions[i]=space->regions[i-1];
+        space->regions[ix]=(dnl_vm_region_t){old.start,start,old.flags};
+        space->regions[ix+1]=(dnl_vm_region_t){start,end,nf};
+        space->regions[ix+2]=(dnl_vm_region_t){end,old.end,old.flags};
+        space->region_count+=2;
+    }
+    dnl_spin_unlock_irqrestore(&vmm_lock,lf);return 0;
+}
+
 void vmm_address_space_destroy(dnl_address_space_t *space) {
     if (!space)
         return;
