@@ -1011,7 +1011,7 @@ static void process_self_test(void) {
         /* The file is intentionally not removed. A later boot of the same
          * disk image must find and verify it, exercising real persistence. */
         static const char persistent_text[] =
-            "openDNX ext2 persistent-file test v1\\n";
+            "openDNX ext2 persistent-file test v1\n";
         int64_t persistent_fd = dnl_vfs_open(1, "/vfs-persistent-test.txt",
             DNL_VFS_O_CREAT | DNL_VFS_O_EXCL | DNL_VFS_O_RDWR, 0644u);
         if (persistent_fd >= 3) {
@@ -1035,7 +1035,7 @@ static void process_self_test(void) {
             if (dnl_vfs_close(1, (int)persistent_fd) != 0)
                 kernel_test_halt("ext2: persistent file close failed");
         }
-        serial_write("[ext2] VFS file creation + reboot-persistence sentinel passed\\n");
+        serial_write("[ext2] VFS file creation + reboot-persistence sentinel passed\n");
         serial_write("[ext2] VFS allocated file growth + chmod smoke test passed\n");
     }
     if (dnl_vfs_self_test() != 0)
