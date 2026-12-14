@@ -173,7 +173,11 @@ static int virtio_write(void *ctx, uint64_t lba, uint32_t count,
     return submit(VIRTIO_BLK_T_OUT, lba, (void *)buffer,
                   count * 512u, 0);
 }
-static int virtio_flush(void *ctx) {\n    (void)ctx;\n    return flush_supported ? submit(VIRTIO_BLK_T_FLUSH, 0, 0, 0, 0) : 0;\n}\nstatic const dnl_block_ops_t block_ops = { virtio_read, virtio_write, virtio_flush };
+static int virtio_flush(void *ctx) {
+    (void)ctx;
+    return flush_supported ? submit(VIRTIO_BLK_T_FLUSH, 0, 0, 0, 0) : 0;
+}
+static const dnl_block_ops_t block_ops = { virtio_read, virtio_write, virtio_flush };
 
 int dnl_virtio_blk_init(void) {
     if (online) return 0;
@@ -202,7 +206,9 @@ int dnl_virtio_blk_init(void) {
     outb(io_base + 18u, VIRTIO_STATUS_ACK | VIRTIO_STATUS_DRIVER);
     /* Negotiate only FLUSH, the optional feature this driver implements;
      * unsupported host features must never be advertised by the guest. */
-    uint32_t host_features = inl(io_base + 0u);\n    flush_supported = (host_features & VIRTIO_BLK_F_FLUSH) != 0;\n    outl(io_base + 4u, flush_supported ? VIRTIO_BLK_F_FLUSH : 0u);
+    uint32_t host_features = inl(io_base + 0u);
+    flush_supported = (host_features & VIRTIO_BLK_F_FLUSH) != 0;
+    outl(io_base + 4u, flush_supported ? VIRTIO_BLK_F_FLUSH : 0u);
     io_barrier();
     outw(io_base + 14u, 0u);
     queue_size = inw(io_base + 12u);
