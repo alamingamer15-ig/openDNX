@@ -10,6 +10,8 @@ static uint32_t le32(const uint8_t *p) {
 static uint64_t le64(const uint8_t *p) {
     return (uint64_t)le32(p) | ((uint64_t)le32(p + 4) << 32);
 }
+/* GPT uses the reflected CRC-32 polynomial (the same CRC convention used
+ * by EFI). The header checksum is calculated with its CRC field zeroed. */
 static uint32_t crc32(const uint8_t *data, uint32_t length) {
     uint32_t crc = 0xffffffffu;
     for (uint32_t i = 0; i < length; ++i) {
@@ -24,6 +26,8 @@ static int range_valid(const dnl_block_device_t *device,
     return count && first < device->block_count &&
            count <= device->block_count - first;
 }
+/* MBR entries describe ranges in 512-byte logical sectors. Extended
+ * partitions are skipped until an EBR-chain parser is available. */
 static int scan_mbr(dnl_block_device_t *device,
                     dnl_partition_list_t *out,
                     const uint8_t *sector) {
@@ -53,6 +57,8 @@ static int scan_mbr(dnl_block_device_t *device,
     }
     return 0;
 }
+/* Validate both GPT checksums and every partition's bounds before exposing
+ * any entry to the mount code. The backup GPT header is not yet consulted. */
 static int scan_gpt(dnl_block_device_t *device,
                     dnl_partition_list_t *out, uint8_t *scratch) {
     if (device->block_size < 512u ||
@@ -156,6 +162,8 @@ int dnl_partition_scan(dnl_block_device_t *device,
     return scan_mbr(device, partitions, sector);
 }
 
+/* A partition is a bounded view of its parent disk, not a second device.
+ * Keeping the offset/count here lets ext2 use ordinary block I/O unchanged. */
 typedef struct { dnl_block_device_t *disk; uint64_t first; uint64_t count; } partition_context_t;
 static partition_context_t partition_contexts[DNL_PARTITION_MAX];
 static int partition_read(void *context,uint64_t first,uint32_t count,void *buffer){
@@ -173,6 +181,8 @@ static int partition_flush(void *context){
     return p&&p->disk?dnl_block_flush(p->disk):-1;
 }
 static const dnl_block_ops_t partition_ops={partition_read,partition_write,partition_flush};
+/* Build a block-device view for one discovered partition. All callbacks
+ * enforce the partition boundary before translating LBAs to the whole disk. */
 int dnl_partition_device_init(dnl_block_device_t *disk,const dnl_partition_list_t *list,uint32_t index,dnl_block_device_t *out){
     if(!disk||!list||!out||index>=list->count||index>=DNL_PARTITION_MAX)return -1;
     const dnl_partition_t *entry=&list->entries[index];
