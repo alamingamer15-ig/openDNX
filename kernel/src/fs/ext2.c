@@ -1,6 +1,8 @@
 #include "fs/ext2.h"
 #include <stdint.h>
 
+/* ext2 stores all multi-byte fields little-endian. Keep decoding explicit so
+ * the filesystem format does not depend on the CPU's native byte order. */
 #define EXT2_SUPER_MAGIC 0xef53u
 #define EXT2_FEATURE_COMPAT_HAS_JOURNAL 0x4u
 #define EXT2_FEATURE_RO_COMPAT_SUPPORTED 0x3u
@@ -17,10 +19,14 @@ static uint8_t inode_io[4096];
 static uint8_t dir_io[4096];
 static uint16_t rd16(const uint8_t*p){return (uint16_t)p[0]|((uint16_t)p[1]<<8);}
 static uint32_t rd32(const uint8_t*p){return (uint32_t)p[0]|((uint32_t)p[1]<<8)|((uint32_t)p[2]<<16)|((uint32_t)p[3]<<24);}
+/* The block layer exposes sectors, while ext2 metadata can start at any byte
+ * offset. This helper bridges the two and handles unaligned reads safely. */
 static int read_bytes(dnl_ext2_fs_t*f,uint64_t off,void*out,size_t n){
  uint8_t*d=out;while(n){uint64_t lba=off/512u;uint32_t in=(uint32_t)(off%512u);if(dnl_block_read(f->device,lba,1,sector_io)!=0)return -1;size_t take=512u-in;if(take>n)take=n;for(size_t i=0;i<take;i++)d[i]=sector_io[in+i];d+=take;off+=take;n-=take;}return 0;
 }
 static int read_block(dnl_ext2_fs_t*f,uint32_t block,void*out){if(block==0)return -1;return read_bytes(f,(uint64_t)block*f->block_size,out,f->block_size);}
+/* Writes may cover only part of a 512-byte sector. Read-modify-write keeps
+ * neighbouring metadata/data intact; callers must serialize filesystem I/O. */
 static int write_bytes(dnl_ext2_fs_t*f,uint64_t off,const void*input,size_t n){
  if(!f||!f->device||!input||(f->device->flags&DNL_BLOCK_READ_ONLY)||!f->device->ops->write)return -30;
  const uint8_t*s=input;
@@ -34,6 +40,8 @@ static int write_bytes(dnl_ext2_fs_t*f,uint64_t off,const void*input,size_t n){
  }
  return 0;
 }
+/* ext2 inode numbers are one-based. The group descriptor points to that
+ * group's inode table; each inode then occupies inode_size bytes in it. */
 static int inode_location(dnl_ext2_fs_t*f,uint32_t ino,uint64_t*out){
  if(!f||!out||!ino||ino>f->inodes_per_group*f->groups_count)return -2;
  uint32_t group=(ino-1u)/f->inodes_per_group,index=(ino-1u)%f->inodes_per_group;
@@ -54,6 +62,9 @@ static int inode_read(dnl_ext2_fs_t*f,uint32_t ino,dnl_ext2_inode_t*out){
  for(unsigned i=0;i<15;i++)out->block[i]=rd32(p+40+i*4u);
  out->generation=rd32(p+100);out->file_acl=rd32(p+104);out->dir_acl=rd32(p+108);out->faddr=rd32(p+112);if((out->mode&EXT2_S_IFMT)==EXT2_S_IFMT)return -1;return 0;
 }
+/* Translate a file-relative block number into a disk block. ext2's first
+ * twelve pointers are direct; the remaining pointers add one, two, or three
+ * levels of indirection. A zero pointer represents a hole/unallocated block. */
 static int map_block(dnl_ext2_fs_t*f,const dnl_ext2_inode_t*in,uint32_t logical,uint32_t*out){
  uint32_t per=f->block_size/4u;uint32_t b=0;
  if(logical<12){b=in->block[logical];}
@@ -68,6 +79,9 @@ static int map_block(dnl_ext2_fs_t*f,const dnl_ext2_inode_t*in,uint32_t logical,
  }
  if(!b)return -1;*out=b;return 0;
 }
+/* Mount only the ext2 feature subset this implementation understands.
+ * In particular, journaled and extent-based filesystems are rejected rather
+ * than being interpreted with the wrong on-disk layout. */
 int dnl_ext2_mount(dnl_ext2_fs_t*f,dnl_block_device_t*d){
  if(!f||!d||d->block_size!=512u)return -1;
  uint8_t sb[1024];if(read_bytes(&(dnl_ext2_fs_t){.device=d},1024,sb,sizeof(sb))!=0)return -1;
@@ -83,6 +97,8 @@ int dnl_ext2_mount(dnl_ext2_fs_t*f,dnl_block_device_t*d){
  uint32_t groups=(blocks-f->first_data_block+f->blocks_per_group-1u)/f->blocks_per_group;
  f->groups_count=groups;f->mounted=(f->inodes_per_group&&f->blocks_per_group&&groups&&f->inode_size>=128&&f->inode_size<=block_size)?1u:0u;return f->mounted?0:-1;
 }
+/* Directory entries are variable-length records. rec_len advances to the
+ * next record; name_len is format-dependent on the FILETYPE feature bit. */
 static int dir_find(dnl_ext2_fs_t*f,const dnl_ext2_inode_t*dir,const char*name,uint32_t*out){
  if((dir->mode&EXT2_S_IFMT)!=EXT2_S_IFDIR)return -1;size_t nl=0;while(name[nl]){if(++nl>DNL_EXT2_NAME_MAX)return -1;}
  uint32_t blocks=(dir->size+f->block_size-1u)/f->block_size;
@@ -108,6 +124,8 @@ int64_t dnl_ext2_read(dnl_ext2_fs_t*f,const dnl_ext2_inode_t*in,uint64_t off,voi
 int dnl_ext2_writable(dnl_ext2_fs_t*f){
  return f&&f->mounted&&f->device&&!(f->device->flags&DNL_BLOCK_READ_ONLY)&&f->device->ops&&f->device->ops->write;
 }
+/* ext2 keeps permission/type bits in the inode's 16-bit mode field. This
+ * low-level helper writes that field; ownership/authorization belongs in VFS. */
 int dnl_ext2_chmod(dnl_ext2_fs_t*f,uint32_t ino,uint16_t mode){
  if(!dnl_ext2_writable(f))return -30;
  uint64_t off;int r=inode_location(f,ino,&off);if(r)return r;
@@ -115,6 +133,9 @@ int dnl_ext2_chmod(dnl_ext2_fs_t*f,uint32_t ino,uint16_t mode){
  r=write_bytes(f,off,raw,sizeof(raw));if(r)return r;
  return dnl_block_flush(f->device)==0?0:-5;
 }
+/* Current write path is deliberately in-place: it never allocates blocks or
+ * changes inode size. Requests are clipped at EOF until ext2 allocation,
+ * directory mutation, and inode-size updates are implemented. */
 int64_t dnl_ext2_write(dnl_ext2_fs_t*f,const dnl_ext2_inode_t*in,uint32_t ino,uint64_t off,const void*buffer,size_t count){
  (void)ino;
  if(!dnl_ext2_writable(f))return -30;
