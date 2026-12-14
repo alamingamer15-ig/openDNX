@@ -14,6 +14,8 @@
 #define VIRTIO_DESC_WRITE 2u
 #define VIRTIO_BLK_T_IN 0u
 #define VIRTIO_BLK_T_OUT 1u
+#define VIRTIO_BLK_T_FLUSH 4u
+#define VIRTIO_BLK_F_FLUSH (1u << 9)
 #define VIRTIO_QUEUE_MAX 256u
 #define VIRTIO_DMA_MASK 0xffffffffull
 #define VIRTIO_TIMEOUT 10000000u
@@ -55,6 +57,7 @@ static uint8_t request_status;
 static uint64_t header_dma, status_dma;
 static uint16_t last_used;
 static uint32_t online;
+static uint32_t flush_supported;
 static dnl_spinlock_t request_lock = DNL_SPINLOCK_INITIALIZER;
 
 static inline uint8_t inb(uint16_t p) {
@@ -160,7 +163,7 @@ static int virtio_write(void *ctx, uint64_t lba, uint32_t count,
     return submit(VIRTIO_BLK_T_OUT, lba, (void *)buffer,
                   count * 512u, 0);
 }
-static const dnl_block_ops_t block_ops = { virtio_read, virtio_write, 0 };
+static int virtio_flush(void *ctx) {\n    (void)ctx;\n    return flush_supported ? submit(VIRTIO_BLK_T_FLUSH, 0, 0, 0, 0) : 0;\n}\nstatic const dnl_block_ops_t block_ops = { virtio_read, virtio_write, virtio_flush };
 
 int dnl_virtio_blk_init(void) {
     if (online) return 0;
@@ -187,7 +190,7 @@ int dnl_virtio_blk_init(void) {
     if (wait_status(0xffu, 0u) != 0) return -1;
     outb(io_base + 18u, VIRTIO_STATUS_ACK);
     outb(io_base + 18u, VIRTIO_STATUS_ACK | VIRTIO_STATUS_DRIVER);
-    outl(io_base + 4u, 0u);
+    uint32_t host_features = inl(io_base + 0u);\n    flush_supported = (host_features & VIRTIO_BLK_F_FLUSH) != 0;\n    outl(io_base + 4u, flush_supported ? VIRTIO_BLK_F_FLUSH : 0u);
     io_barrier();
     outw(io_base + 14u, 0u);
     queue_size = inw(io_base + 12u);
