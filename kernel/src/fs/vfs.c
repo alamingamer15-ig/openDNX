@@ -1,6 +1,9 @@
 #include "fs/vfs.h"
 #include "sched/task.h"
 #include "fs/ext2.h"
+/* The VFS currently has two backing stores: a bounded in-memory namespace
+ * (NODE_*) and a mounted ext2 volume (disk_fs). Disk nodes are opened as
+ * kind==2 file descriptions; RAM nodes and pipes use the other kinds. */
 #define NODE_MAX 96u
 #define PROC_MAX 16u
 #define FD_MAX 32u
@@ -34,6 +37,9 @@ static proc_fds_t proc_fds[PROC_MAX];
 static uint64_t next_ino=2;
 static dnl_ext2_fs_t *disk_fs;
 static volatile uint32_t lock_word;
+/* VFS state and ext2 calls are serialized under this lock. IRQ state is
+ * saved so unlock restores the caller's prior interrupt state, not blindly
+ * enabling interrupts in a context that entered with them disabled. */
 static uint64_t lock_fs(void){uint64_t f;__asm__ volatile("pushfq; popq %0; cli":"=r"(f)::"memory");while(__atomic_exchange_n(&lock_word,1u,__ATOMIC_ACQUIRE))__asm__ volatile("pause");return f;}
 static void unlock_fs(uint64_t f){__atomic_store_n(&lock_word,0u,__ATOMIC_RELEASE);if(f&(1ull<<9))__asm__ volatile("sti":::"memory");}
 static void zero(void *p,size_t n){uint8_t *b=p;for(size_t i=0;i<n;i++)b[i]=0;}
@@ -45,6 +51,9 @@ static proc_fds_t *proc(uint64_t pid){for(unsigned i=0;i<PROC_MAX;i++)if(proc_fd
 static int child_find(int parent,const char *name){node_t *p=node(parent);if(!p||p->type!=NODE_DIR)return -20;for(int i=p->child;i>=0;i=nodes[i].next)if(nodes[i].used&&eq(nodes[i].name,name))return i;return -2;}
 static int node_alloc(int parent,const char *name,unsigned type,unsigned mode){for(unsigned i=1;i<NODE_MAX;i++)if(!nodes[i].used){node_t *n=&nodes[i];zero(n,sizeof(*n));n->used=n->linked=1;n->type=type;n->mode=mode&07777u;n->ino=next_ino++;n->parent=(int16_t)parent;n->child=n->next=-1;scopy(n->name,name,NAME_MAX);node_t *p=node(parent);if(!p||p->type!=NODE_DIR){n->used=0;return -20;}n->next=p->child;p->child=(int16_t)i;return (int)i;}return -28;}
 static int resolve(proc_fds_t *p,const char *path){if(!path||!path[0])return -2;int cur=path[0]=='/'?0:0;const char *s=path;while(*s=='/')s++;while(*s){char part[NAME_MAX+1];size_t n=0;while(s[n]&&s[n]!='/'){if(n>=NAME_MAX)return -36;part[n]=s[n];n++;}part[n]=0;s+=n;while(*s=='/')s++;if(n==1&&part[0]=='.')continue;if(n==2&&part[0]=='.'&&part[1]=='.'){node_t *x=node(cur);if(x&&x->parent>=0)cur=x->parent;continue;}node_t *x=node(cur);if(!x||x->type!=NODE_DIR)return -20;cur=child_find(cur,part);if(cur<0)return cur;}if(path[slen(path)-1]=='/'&&node(cur)->type!=NODE_DIR)return -20;(void)p;return cur;}
+/* Resolve relative paths from an already-validated directory descriptor.
+ * This is a lexical walk through the current VFS namespace; mount crossing
+ * and per-component permission checks are not implemented here yet. */
 static int resolve_from(proc_fds_t *p,int base,const char *path){
  if(!path||!path[0])return -2;
  int cur=path[0]=='/'?0:base;const char *s=path;while(*s=='/')s++;
@@ -76,6 +85,8 @@ static int create_node_at(proc_fds_t *p,int base,const char *path,unsigned type,
 }
 static int create_node(proc_fds_t *p,const char *path,unsigned type,unsigned mode){int parent;char name[NAME_MAX+1];int r=resolve_parent(p,path,&parent,name);if(r)return r;if(child_find(parent,name)>=0)return -17;return node_alloc(parent,name,type,mode);}
 static file_t *get_file(proc_fds_t *p,int fd){if(!p||fd<3||fd>=(int)FD_MAX)return 0;int i=p->fds[fd];return i>=0&&(unsigned)i<FILE_MAX&&files[i].used?&files[i]:0;}
+/* File descriptors refer to shared open-file descriptions. The final
+ * reference owns cleanup: pipe endpoint counts, node open_refs, and storage. */
 static void file_release(int i){
  if(i<0||(unsigned)i>=FILE_MAX||!files[i].used)return;
  file_t *f=&files[i];
@@ -98,6 +109,9 @@ int dnl_vfs_mount_ext2(dnl_ext2_fs_t *filesystem){if(!filesystem||!filesystem->m
 int dnl_vfs_process_init(uint64_t pid){if(!pid)return -1;uint64_t f=lock_fs();proc_fds_t *p=proc(pid);if(!p)for(unsigned i=0;i<PROC_MAX;i++)if(!proc_fds[i].used){p=&proc_fds[i];break;}if(!p){unlock_fs(f);return -1;}zero(p,sizeof(*p));p->used=1;p->pid=pid;p->mask=0022u;for(unsigned i=0;i<FD_MAX;i++)p->fds[i]=-1;unlock_fs(f);return 0;}
 void dnl_vfs_process_close_all(uint64_t pid){uint64_t f=lock_fs();proc_fds_t *p=proc(pid);if(p){for(int i=3;i<(int)FD_MAX;i++){file_release(p->fds[i]);p->fds[i]=-1;}zero(p,sizeof(*p));}unlock_fs(f);}
 void dnl_vfs_close_on_exec(uint64_t pid){uint64_t f=lock_fs();proc_fds_t *p=proc(pid);if(p)for(int fd=3;fd<(int)FD_MAX;fd++){file_t *of=get_file(p,fd);if(of&&(of->flags&DNL_VFS_O_CLOEXEC)){int ix=p->fds[fd];p->fds[fd]=-1;file_release(ix);}}unlock_fs(f);}
+/* Allocate one descriptor for a process. The ext2 path is currently
+ * read/write-in-place only; create/truncate of disk-backed files is rejected
+ * until ext2 allocation and directory-entry mutation exist. */
 int64_t dnl_vfs_openat(uint64_t pid,int dirfd,const char *path,uint32_t flags,uint32_t mode){
  uint32_t allowed=3|DNL_VFS_O_CREAT|DNL_VFS_O_EXCL|DNL_VFS_O_TRUNC|DNL_VFS_O_APPEND|DNL_VFS_O_DIRECTORY|DNL_VFS_O_CLOEXEC|DNL_VFS_O_NONBLOCK;
  if((flags&~allowed)||(flags&3)==3||!path||!path[0])return -22;
@@ -131,6 +145,8 @@ int64_t dnl_vfs_openat(uint64_t pid,int dirfd,const char *path,uint32_t flags,ui
 }
 int64_t dnl_vfs_open(uint64_t pid,const char *path,uint32_t flags,uint32_t mode){return dnl_vfs_openat(pid,-100,path,flags,mode);}
 int dnl_vfs_close(uint64_t pid,int fd){uint64_t f=lock_fs();proc_fds_t *p=proc(pid);file_t *of=get_file(p,fd);if(!of){unlock_fs(f);return -9;}int i=p->fds[fd];p->fds[fd]=-1;file_release(i);unlock_fs(f);return 0;}
+/* Pipe reads may sleep and retry when empty; regular-file reads advance the
+ * shared open-file offset only by the number of bytes actually returned. */
 int64_t dnl_vfs_read(uint64_t pid,int fd,void *buf,size_t count){
  if(!buf&&count)return -14;if(!count)return 0;
  for(;;){
@@ -152,6 +168,8 @@ int64_t dnl_vfs_read(uint64_t pid,int fd,void *buf,size_t count){
   for(size_t i=0;i<len;i++)((uint8_t*)buf)[i]=n->data[of->offset+i];of->offset+=len;unlock_fs(f);return (int64_t)len;
  }
 }
+/* Writes use the same shared offset as reads. Pipe writes can block when
+ * full; RAM files can grow only up to DATA_MAX; ext2 writes remain in-place. */
 int64_t dnl_vfs_write(uint64_t pid,int fd,const void *buf,size_t count){
  if(!buf&&count)return -14;if(!count)return 0;
  for(;;){
@@ -194,6 +212,9 @@ static int remove_node(uint64_t pid,const char *path,int want_dir){uint64_t f=lo
 int dnl_vfs_unlink(uint64_t pid,const char *path){return remove_node(pid,path,0);}
 int dnl_vfs_rmdir(uint64_t pid,const char *path){return remove_node(pid,path,1);}
 
+/* chmod changes only the permission/special bits and preserves the inode
+ * type on disk. This layer currently lacks uid/gid credentials and therefore
+ * does not yet enforce Linux owner/root authorization rules. */
 int dnl_vfs_chmod(uint64_t pid,const char *path,uint32_t mode){
  uint64_t f=lock_fs();proc_fds_t *p=proc(pid);int ix=p?resolve(p,path):-24;
  int r=ix<0?ix:0;
@@ -235,6 +256,8 @@ int dnl_vfs_fchmodat(uint64_t pid,int dirfd,const char *path,uint32_t mode,uint3
 }
 
 
+/* fork-style descriptor inheritance: both processes reference the same
+ * open-file descriptions, so file offsets and pipe endpoints are shared. */
 int dnl_vfs_process_clone(uint64_t parent_pid,uint64_t child_pid){
  if(!parent_pid||!child_pid||parent_pid==child_pid)return -1;
  uint64_t f=lock_fs();proc_fds_t *parent=proc(parent_pid),*child=0;
