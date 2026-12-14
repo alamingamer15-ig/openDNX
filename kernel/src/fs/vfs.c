@@ -60,9 +60,9 @@ static proc_fds_t *proc(uint64_t pid){for(unsigned i=0;i<PROC_MAX;i++)if(proc_fd
 static int child_find(int parent,const char *name){node_t *p=node(parent);if(!p||p->type!=NODE_DIR)return -20;for(int i=p->child;i>=0;i=nodes[i].next)if(nodes[i].used&&eq(nodes[i].name,name))return i;return -2;}
 static int node_alloc(int parent,const char *name,unsigned type,unsigned mode){for(unsigned i=1;i<NODE_MAX;i++)if(!nodes[i].used){node_t *n=&nodes[i];zero(n,sizeof(*n));n->used=n->linked=1;n->type=type;n->mode=mode&07777u;n->uid=0;n->gid=0;n->ino=next_ino++;n->parent=(int16_t)parent;n->child=n->next=-1;scopy(n->name,name,NAME_MAX);node_t *p=node(parent);if(!p||p->type!=NODE_DIR){n->used=0;return -20;}n->next=p->child;p->child=(int16_t)i;return (int)i;}return -28;}
 static int resolve(proc_fds_t *p,const char *path){if(!path||!path[0])return -2;int cur=path[0]=='/'?0:0;const char *s=path;while(*s=='/')s++;while(*s){char part[NAME_MAX+1];size_t n=0;while(s[n]&&s[n]!='/'){if(n>=NAME_MAX)return -36;part[n]=s[n];n++;}part[n]=0;s+=n;while(*s=='/')s++;if(n==1&&part[0]=='.')continue;if(n==2&&part[0]=='.'&&part[1]=='.'){node_t *x=node(cur);if(x&&x->parent>=0)cur=x->parent;continue;}node_t *x=node(cur);if(!x||x->type!=NODE_DIR)return -20;if(!mode_allows(p->uid,p->gid,x->uid,x->gid,x->mode,1u))return -13;cur=child_find(cur,part);if(cur<0)return cur;}if(path[slen(path)-1]=='/'&&node(cur)->type!=NODE_DIR)return -20;(void)p;return cur;}
-/* Resolve relative paths from an already-validated directory descriptor.
- * This is a lexical walk through the current VFS namespace; mount crossing
- * and per-component permission checks are not implemented here yet. */
+/* Resolve relative paths from a directory descriptor and check search
+ * permission at each RAM namespace component. Disk mount crossing remains
+ * limited to absolute paths until directory file descriptions are unified. */
 static int resolve_from(proc_fds_t *p,int base,const char *path){
  if(!path||!path[0])return -2;
  int cur=path[0]=='/'?0:base;const char *s=path;while(*s=='/')s++;
@@ -224,8 +224,8 @@ int64_t dnl_vfs_read(uint64_t pid,int fd,void *buf,size_t count){
   for(size_t i=0;i<len;i++)((uint8_t*)buf)[i]=n->data[of->offset+i];of->offset+=len;unlock_fs(f);return (int64_t)len;
  }
 }
-/* Writes use the same shared offset as reads. Pipe writes can block when
- * full; RAM files can grow only up to DATA_MAX; ext2 writes remain in-place. */
+/* Writes share the open-file offset. RAM files are bounded by DATA_MAX;
+ * ext2 regular files allocate direct/single-indirect blocks and can grow. */
 int64_t dnl_vfs_write(uint64_t pid,int fd,const void *buf,size_t count){
  if(!buf&&count)return -14;if(!count)return 0;
  for(;;){
@@ -281,9 +281,8 @@ int dnl_vfs_unlink(uint64_t pid,const char *path){
 }
 int dnl_vfs_rmdir(uint64_t pid,const char *path){return remove_node(pid,path,1);}
 
-/* chmod changes only the permission/special bits and preserves the inode
- * type on disk. This layer currently lacks uid/gid credentials and therefore
- * does not yet enforce Linux owner/root authorization rules. */
+/* chmod changes only permission/special bits and preserves inode type.
+ * VFS credentials enforce owner/root authorization before reaching ext2. */
 int dnl_vfs_chmod(uint64_t pid,const char *path,uint32_t mode){
  uint64_t f=lock_fs();proc_fds_t *p=proc(pid);int ix=p?resolve(p,path):-24;
  int r=ix<0?ix:0;
