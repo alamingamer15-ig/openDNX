@@ -25,7 +25,7 @@ typedef struct __attribute__((packed)) {
     uint16_t next;
 } virtq_desc_t;
 typedef struct __attribute__((packed)) {
-    uint16_t flags, index;
+    uint16_t flags; volatile uint16_t index;
     uint16_t ring[VIRTIO_QUEUE_MAX];
 } virtq_avail_t;
 typedef struct __attribute__((packed)) {
@@ -128,8 +128,10 @@ static int submit(uint32_t type, uint64_t sector, void *buffer,
     int result = -1;
     if (spins) {
         io_barrier();
-        ++last_used;
-        if (request_status == 0u) result = 0;
+        if (used->ring[last_used % queue_size].id == 0u) {
+            ++last_used;
+            if (request_status == 0u) result = 0;
+        }
     }
     if (bytes)
         (void)dnl_dma_unmap_single(data_dma, bytes,
