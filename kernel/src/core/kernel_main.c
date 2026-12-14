@@ -1053,6 +1053,13 @@ static void process_self_test(void) {
             dnl_vfs_unlink(1, "/vfs-unlink-test.txt") != 0 ||
             dnl_vfs_stat(1, "/vfs-unlink-test.txt", &disk_status) != -2)
             kernel_test_halt("ext2: unlink and inode reclamation failed");
+        if (dnl_vfs_mkdir(1, "/vfs-dir-test", 0755u) != 0 ||
+            dnl_vfs_stat(1, "/vfs-dir-test", &disk_status) != 0 ||
+            (disk_status.st_mode & 0170000u) != 0040000u ||
+            dnl_vfs_mkdir(1, "/vfs-dir-test/child", 0700u) != 0 ||
+            dnl_vfs_rmdir(1, "/vfs-dir-test/child") != 0 ||
+            dnl_vfs_rmdir(1, "/vfs-dir-test") != 0)
+            kernel_test_halt("ext2: mkdir/rmdir directory mutation failed");
         serial_write("[ext2] VFS file creation + reboot-persistence sentinel passed\n");
         serial_write("[ext2] VFS allocated file growth + chmod smoke test passed\n");
     }
