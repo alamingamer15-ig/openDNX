@@ -148,7 +148,7 @@ int64_t dnl_vfs_openat(uint64_t pid,int dirfd,const char *path,uint32_t flags,ui
  int base=0;
  if(path[0]!='/'&&dirfd!=-100){file_t *df=get_file(p,dirfd);if(!df){unlock_fs(f);return -9;}node_t *dn=df->kind?0:node(df->node);if(!dn||dn->type!=NODE_DIR){unlock_fs(f);return -20;}base=df->node;}
  int ix=resolve_from(p,base,path);
- dnl_ext2_inode_t disk_inode;uint32_t disk_ino=0;int disk_file=0;
+ dnl_ext2_inode_t disk_inode;uint32_t disk_ino=0;int disk_file=0,created_disk=0;
  if(ix==-2&&disk_fs&&path[0]=='/'){
   int found=dnl_ext2_lookup(disk_fs,path,&disk_inode,&disk_ino)==0;
   if(!found&&(flags&DNL_VFS_O_CREAT)){
@@ -161,10 +161,10 @@ int64_t dnl_vfs_openat(uint64_t pid,int dirfd,const char *path,uint32_t flags,ui
    if(dnl_ext2_lookup(disk_fs,path,&disk_inode,&disk_ino)!=0){
     unlock_fs(f);return -5;
    }
-   found=1;
+   found=1;created_disk=1;
   }
   if(found){
-  if((flags&DNL_VFS_O_CREAT)&&(flags&DNL_VFS_O_EXCL)){unlock_fs(f);return -17;}
+  if((flags&DNL_VFS_O_CREAT)&&(flags&DNL_VFS_O_EXCL)&&!created_disk){unlock_fs(f);return -17;}
   if((disk_inode.mode&0xf000u)==0x4000u){unlock_fs(f);return -21;}
   if((disk_inode.mode&0xf000u)!=0x8000u){unlock_fs(f);return -2;}
   if((flags&DNL_VFS_O_TRUNC)&&(flags&3)==DNL_VFS_O_RDONLY){unlock_fs(f);return -22;}
