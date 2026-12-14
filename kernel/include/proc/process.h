@@ -21,6 +21,11 @@ uint64_t process_current_tid(void);
 uint64_t process_get_parent_pid(uint64_t pid);
 uint64_t process_brk(uint64_t requested);
 int64_t process_fork(const dnl_x86_64_syscall_frame_t *frame);
+int process_exec_elf(dnl_x86_64_syscall_frame_t *frame,
+                     const uint8_t *image, uint64_t image_size,
+                     const dnl_elf64_load_segment_t *segments,
+                     uint32_t segment_count, uint64_t entry,
+                     uint64_t user_argv, uint64_t user_envp);
 int64_t process_wait4(uint64_t parent_pid, int64_t selector, int *status);
 int process_create_user(uint64_t parent_pid, const uint8_t *image,
                         uint64_t image_size, uint8_t priority,
