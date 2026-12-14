@@ -1008,6 +1008,34 @@ static void process_self_test(void) {
                 kernel_test_halt("ext2: truncated file data mismatch");
         if (dnl_vfs_close(1, (int)disk_fd) != 0)
             kernel_test_halt("ext2: truncate verification close failed");
+        /* The file is intentionally not removed. A later boot of the same
+         * disk image must find and verify it, exercising real persistence. */
+        static const char persistent_text[] =
+            "openDNX ext2 persistent-file test v1\\n";
+        int64_t persistent_fd = dnl_vfs_open(1, "/vfs-persistent-test.txt",
+            DNL_VFS_O_CREAT | DNL_VFS_O_EXCL | DNL_VFS_O_RDWR, 0644u);
+        if (persistent_fd >= 3) {
+            if (dnl_vfs_write(1, (int)persistent_fd, persistent_text,
+                    sizeof(persistent_text) - 1u) !=
+                    (int64_t)(sizeof(persistent_text) - 1u) ||
+                dnl_vfs_close(1, (int)persistent_fd) != 0)
+                kernel_test_halt("ext2: persistent file creation/write failed");
+        } else {
+            persistent_fd = dnl_vfs_open(1, "/vfs-persistent-test.txt",
+                                         DNL_VFS_O_RDONLY, 0);
+            char persistent_verify[sizeof(persistent_text)];
+            if (persistent_fd < 3 ||
+                dnl_vfs_read(1, (int)persistent_fd, persistent_verify,
+                    sizeof(persistent_text) - 1u) !=
+                    (int64_t)(sizeof(persistent_text) - 1u))
+                kernel_test_halt("ext2: persistent file reopen failed");
+            for (size_t i = 0; i < sizeof(persistent_text) - 1u; ++i)
+                if (persistent_verify[i] != persistent_text[i])
+                    kernel_test_halt("ext2: persistent file data mismatch");
+            if (dnl_vfs_close(1, (int)persistent_fd) != 0)
+                kernel_test_halt("ext2: persistent file close failed");
+        }
+        serial_write("[ext2] VFS file creation + reboot-persistence sentinel passed\\n");
         serial_write("[ext2] VFS allocated file growth + chmod smoke test passed\n");
     }
     if (dnl_vfs_self_test() != 0)
