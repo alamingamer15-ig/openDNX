@@ -1,0 +1,79 @@
+#include "fs/ext2.h"
+#include <stdint.h>
+
+#define EXT2_SUPER_MAGIC 0xef53u
+#define EXT2_FEATURE_INCOMPAT_FILETYPE 0x2u
+#define EXT2_FEATURE_INCOMPAT_RECOVER 0x4u
+#define EXT2_FEATURE_INCOMPAT_JOURNAL_DEV 0x8u
+#define EXT2_FEATURE_INCOMPAT_META_BG 0x10u
+#define EXT2_FEATURE_INCOMPAT_EXTENTS 0x40u
+#define EXT2_S_IFMT 0xf000u
+#define EXT2_S_IFDIR 0x4000u
+static uint8_t io[4096];
+static uint8_t inode_io[4096];
+static uint8_t dir_io[4096];
+static uint16_t rd16(const uint8_t*p){return (uint16_t)p[0]|((uint16_t)p[1]<<8);}
+static uint32_t rd32(const uint8_t*p){return (uint32_t)p[0]|((uint32_t)p[1]<<8)|((uint32_t)p[2]<<16)|((uint32_t)p[3]<<24);}
+static int read_bytes(dnl_ext2_fs_t*f,uint64_t off,void*out,size_t n){
+ uint8_t*d=out;while(n){uint64_t lba=off/512u;uint32_t in=(uint32_t)(off%512u);if(dnl_block_read(f->device,lba,1,io)!=0)return -1;size_t take=512u-in;if(take>n)take=n;for(size_t i=0;i<take;i++)d[i]=io[in+i];d+=take;off+=take;n-=take;}return 0;
+}
+static int read_block(dnl_ext2_fs_t*f,uint32_t block,void*out){if(block==0)return -1;return read_bytes(f,(uint64_t)block*f->block_size,out,f->block_size);}
+static int inode_read(dnl_ext2_fs_t*f,uint32_t ino,dnl_ext2_inode_t*out){
+ if(!ino||ino>f->inodes_per_group*f->groups_count)return -1;
+ uint32_t group=(ino-1u)/f->inodes_per_group,index=(ino-1u)%f->inodes_per_group;
+ uint64_t gd_off=(uint64_t)(f->first_data_block+1u)*f->block_size+(uint64_t)group*32u;
+ uint8_t gd[32];if(read_bytes(f,gd_off,gd,sizeof(gd))!=0)return -1;
+ uint32_t table=rd32(gd+8);uint64_t off=(uint64_t)table*f->block_size+(uint64_t)index*f->inode_size;
+ if(f->inode_size>sizeof(inode_io)||read_bytes(f,off,inode_io,f->inode_size)!=0)return -1;
+ const uint8_t*p=inode_io;out->mode=rd16(p);out->uid=rd16(p+2);out->size=rd32(p+4);out->atime=rd32(p+8);out->ctime=rd32(p+12);out->mtime=rd32(p+16);out->dtime=rd32(p+20);out->gid=rd16(p+24);out->links=rd16(p+26);out->blocks=rd32(p+28);out->flags=rd32(p+32);
+ for(unsigned i=0;i<15;i++)out->block[i]=rd32(p+40+i*4u);
+ out->generation=rd32(p+100);out->file_acl=rd32(p+104);out->dir_acl=rd32(p+108);out->faddr=rd32(p+112);if((out->mode&EXT2_S_IFMT)==EXT2_S_IFMT)return -1;return 0;
+}
+static int map_block(dnl_ext2_fs_t*f,const dnl_ext2_inode_t*in,uint32_t logical,uint32_t*out){
+ uint32_t per=f->block_size/4u;uint32_t b=0;
+ if(logical<12){b=in->block[logical];}
+ else{
+  logical-=12;
+  if(logical<per){if(!in->block[12])return -1;if(read_block(f,in->block[12],io)!=0)return -1;b=rd32(io+logical*4u);}
+  else{
+   logical-=per;
+   if(logical<per*per){if(!in->block[13])return -1;if(read_block(f,in->block[13],io)!=0)return -1;uint32_t a=rd32(io+(logical/per)*4u);if(!a)return -1;if(read_block(f,a,io)!=0)return -1;b=rd32(io+(logical%per)*4u);}
+   else{logical-=per*per;if(logical>=per*per*per||!in->block[14])return -1;if(read_block(f,in->block[14],io)!=0)return -1;uint32_t a=rd32(io+(logical/(per*per))*4u);if(!a||read_block(f,a,io)!=0)return -1;uint32_t c=rd32(io+((logical/per)%per)*4u);if(!c||read_block(f,c,io)!=0)return -1;b=rd32(io+(logical%per)*4u);}
+  }
+ }
+ if(!b)return -1;*out=b;return 0;
+}
+int dnl_ext2_mount(dnl_ext2_fs_t*f,dnl_block_device_t*d){
+ if(!f||!d||d->block_size!=512u)return -1;
+ uint8_t sb[1024];if(read_bytes(&(dnl_ext2_fs_t){.device=d},1024,sb,sizeof(sb))!=0)return -1;
+ if(rd16(sb+56)!=EXT2_SUPER_MAGIC)return -1;
+ uint32_t log=rd32(sb+24);if(log>2)return -1;
+ uint32_t block_size=1024u<<log;uint32_t incompat=rd32(sb+96);
+ if(incompat&~EXT2_FEATURE_INCOMPAT_FILETYPE)return -1;
+ if(rd32(sb+100)&0x00000004u)return -1; /* reject journaled ext3 */
+ f->device=d;f->block_size=block_size;f->inodes_per_group=rd32(sb+40);f->blocks_per_group=rd32(sb+32);f->inode_size=rd16(sb+88);if(!f->inode_size)f->inode_size=128;
+ f->first_data_block=rd32(sb+20);f->feature_compat=rd32(sb+92);f->feature_incompat=incompat;f->feature_ro_compat=rd32(sb+100);
+ uint32_t blocks=rd32(sb+4),groups=(blocks-f->first_data_block+f->blocks_per_group-1u)/f->blocks_per_group;
+ f->groups_count=groups;f->mounted=(f->inodes_per_group&&f->blocks_per_group&&groups&&f->inode_size>=128&&f->inode_size<=block_size)?1u:0u;return f->mounted?0:-1;
+}
+static int dir_find(dnl_ext2_fs_t*f,const dnl_ext2_inode_t*dir,const char*name,uint32_t*out){
+ if((dir->mode&EXT2_S_IFMT)!=EXT2_S_IFDIR)return -1;size_t nl=0;while(name[nl]){if(++nl>DNL_EXT2_NAME_MAX)return -1;}
+ uint32_t blocks=(dir->size+f->block_size-1u)/f->block_size;
+ for(uint32_t i=0;i<blocks;i++){uint32_t phys;if(map_block(f,dir,i,&phys)!=0||read_block(f,phys,dir_io)!=0)return -1;uint32_t pos=0,limit=f->block_size;
+  while(pos+8u<=limit){uint8_t*p=dir_io+pos;uint32_t ino=rd32(p);uint16_t rec=rd16(p+4);uint8_t namelen=(f->feature_incompat&EXT2_FEATURE_INCOMPAT_FILETYPE)?p[6]:(uint8_t)rd16(p+6);
+   if(rec<8u||(rec&3u)||pos+rec>limit||namelen>rec-8u)return -1;
+   if(ino&&namelen==nl){size_t k=0;while(k<nl&&p[8+k]==(uint8_t)name[k])k++;if(k==nl){*out=ino;return 0;}}
+   pos+=rec;
+  }
+ }
+ return -1;
+}
+int dnl_ext2_lookup(dnl_ext2_fs_t*f,const char*path,dnl_ext2_inode_t*out,uint32_t*number){
+ if(!f||!f->mounted||!path||!out)return -1;uint32_t ino=2;dnl_ext2_inode_t cur;if(inode_read(f,ino,&cur)!=0)return -1;
+ const char*s=path;while(*s=='/')s++;while(*s){char part[256];size_t n=0;while(s[n]&&s[n]!='/'){if(n>=255)return -1;part[n]=s[n];n++;}part[n]=0;s+=n;while(*s=='/')s++;if(!n)break;if(n==1&&part[0]=='.')continue;if(n==2&&part[0]=='.'&&part[1]=='.'){uint32_t parent;if(dir_find(f,&cur,"..",&parent)!=0||inode_read(f,parent,&cur)!=0)return -1;ino=parent;continue;}uint32_t child;if(dir_find(f,&cur,part,&child)!=0||inode_read(f,child,&cur)!=0)return -1;ino=child;}
+ *out=cur;if(number)*number=ino;return 0;
+}
+int64_t dnl_ext2_read(dnl_ext2_fs_t*f,const dnl_ext2_inode_t*in,uint64_t off,void*buffer,size_t count){
+ if(!f||!f->mounted||!in||(!buffer&&count)||(in->mode&EXT2_S_IFMT)==EXT2_S_IFDIR)return -1;if(off>=in->size)return 0;if(count>in->size-off)count=(size_t)(in->size-off);
+ uint8_t*d=buffer;size_t done=0;while(done<count){uint64_t pos=off+done;uint32_t logical=(uint32_t)(pos/f->block_size),within=(uint32_t)(pos%f->block_size),phys;if(map_block(f,in,logical,&phys)!=0)return done?(int64_t)done:-1;if(read_block(f,phys,dir_io)!=0)return done?(int64_t)done:-1;size_t take=f->block_size-within;if(take>count-done)take=count-done;for(size_t i=0;i<take;i++)d[done+i]=dir_io[within+i];done+=take;}return (int64_t)done;
+}
