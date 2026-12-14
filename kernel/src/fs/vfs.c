@@ -1,5 +1,6 @@
 #include "fs/vfs.h"
 #include "sched/task.h"
+#include "fs/ext2.h"
 #define NODE_MAX 96u
 #define PROC_MAX 16u
 #define FD_MAX 32u
@@ -20,7 +21,7 @@ typedef struct {
  char name[NAME_MAX+1u];
  uint8_t data[DATA_MAX];
 } node_t;
-typedef struct { uint8_t used,refs; uint16_t node; uint32_t flags; uint64_t offset; uint8_t kind,pipe_index,pipe_end,reserved; } file_t;
+typedef struct { uint8_t used,refs; uint16_t node; uint32_t flags; uint64_t offset; uint8_t kind,pipe_index,pipe_end,reserved; dnl_ext2_inode_t ext2_inode; } file_t;
 typedef struct { uint8_t used,refs; uint16_t reserved; uint32_t readers,writers; uint64_t head,tail; uint8_t data[PIPE_CAPACITY]; } pipe_t;
 typedef struct { uint8_t used; uint64_t pid; uint16_t mask; int16_t fds[FD_MAX]; } proc_fds_t;
 typedef struct __attribute__((packed)) {
@@ -31,6 +32,7 @@ static file_t files[FILE_MAX];
 static pipe_t pipes[PIPE_MAX];
 static proc_fds_t proc_fds[PROC_MAX];
 static uint64_t next_ino=2;
+static dnl_ext2_fs_t *disk_fs;
 static volatile uint32_t lock_word;
 static uint64_t lock_fs(void){uint64_t f;__asm__ volatile("pushfq; popq %0; cli":"=r"(f)::"memory");while(__atomic_exchange_n(&lock_word,1u,__ATOMIC_ACQUIRE))__asm__ volatile("pause");return f;}
 static void unlock_fs(uint64_t f){__atomic_store_n(&lock_word,0u,__ATOMIC_RELEASE);if(f&(1ull<<9))__asm__ volatile("sti":::"memory");}
@@ -84,14 +86,15 @@ static void file_release(int i){
    if(f->pipe_end==1&&p->writers)p->writers--;
    if(p->refs&&--p->refs==0)zero(p,sizeof(*p));
   }}
- }else{
+ }else if(f->kind!=2){
   node_t *n=node(f->node);if(n&&n->open_refs)n->open_refs--;
   if(n&&!n->linked&&!n->open_refs)zero(n,sizeof(*n));
  }
  zero(f,sizeof(*f));
 }
 static int stat_fill(node_t *n,dnl_linux_stat_t *s){if(!n||!s)return -14;zero(s,sizeof(*s));s->st_dev=1;s->st_ino=n->ino;s->st_nlink=n->type==NODE_DIR?2:1;s->st_mode=(n->type==NODE_DIR?S_IFDIR:S_IFREG)|n->mode;s->st_size=n->size;s->st_blksize=DATA_MAX;s->st_blocks=(n->size+511)/512;return 0;}
-int dnl_vfs_init(void){uint64_t f=lock_fs();zero(nodes,sizeof(nodes));zero(files,sizeof(files));zero(pipes,sizeof(pipes));zero(proc_fds,sizeof(proc_fds));next_ino=2;nodes[0].used=nodes[0].linked=1;nodes[0].type=NODE_DIR;nodes[0].mode=0755;nodes[0].ino=1;nodes[0].parent=-1;nodes[0].child=nodes[0].next=-1;node_alloc(0,"tmp",NODE_DIR,01777);node_alloc(0,"dev",NODE_DIR,0755);node_alloc(0,"proc",NODE_DIR,0555);node_alloc(0,"home",NODE_DIR,0755);node_alloc(0,"etc",NODE_DIR,0755);unlock_fs(f);return 0;}
+int dnl_vfs_init(void){uint64_t f=lock_fs();zero(nodes,sizeof(nodes));zero(files,sizeof(files));zero(pipes,sizeof(pipes));zero(proc_fds,sizeof(proc_fds));next_ino=2;disk_fs=0;nodes[0].used=nodes[0].linked=1;nodes[0].type=NODE_DIR;nodes[0].mode=0755;nodes[0].ino=1;nodes[0].parent=-1;nodes[0].child=nodes[0].next=-1;node_alloc(0,"tmp",NODE_DIR,01777);node_alloc(0,"dev",NODE_DIR,0755);node_alloc(0,"proc",NODE_DIR,0555);node_alloc(0,"home",NODE_DIR,0755);node_alloc(0,"etc",NODE_DIR,0755);unlock_fs(f);return 0;}
+int dnl_vfs_mount_ext2(dnl_ext2_fs_t *filesystem){if(!filesystem||!filesystem->mounted)return -1;uint64_t f=lock_fs();disk_fs=filesystem;unlock_fs(f);return 0;}
 int dnl_vfs_process_init(uint64_t pid){if(!pid)return -1;uint64_t f=lock_fs();proc_fds_t *p=proc(pid);if(!p)for(unsigned i=0;i<PROC_MAX;i++)if(!proc_fds[i].used){p=&proc_fds[i];break;}if(!p){unlock_fs(f);return -1;}zero(p,sizeof(*p));p->used=1;p->pid=pid;p->mask=0022u;for(unsigned i=0;i<FD_MAX;i++)p->fds[i]=-1;unlock_fs(f);return 0;}
 void dnl_vfs_process_close_all(uint64_t pid){uint64_t f=lock_fs();proc_fds_t *p=proc(pid);if(p){for(int i=3;i<(int)FD_MAX;i++){file_release(p->fds[i]);p->fds[i]=-1;}zero(p,sizeof(*p));}unlock_fs(f);}
 void dnl_vfs_close_on_exec(uint64_t pid){uint64_t f=lock_fs();proc_fds_t *p=proc(pid);if(p)for(int fd=3;fd<(int)FD_MAX;fd++){file_t *of=get_file(p,fd);if(of&&(of->flags&DNL_VFS_O_CLOEXEC)){int ix=p->fds[fd];p->fds[fd]=-1;file_release(ix);}}unlock_fs(f);}
@@ -102,17 +105,28 @@ int64_t dnl_vfs_openat(uint64_t pid,int dirfd,const char *path,uint32_t flags,ui
  int base=0;
  if(path[0]!='/'&&dirfd!=-100){file_t *df=get_file(p,dirfd);if(!df){unlock_fs(f);return -9;}node_t *dn=df->kind?0:node(df->node);if(!dn||dn->type!=NODE_DIR){unlock_fs(f);return -20;}base=df->node;}
  int ix=resolve_from(p,base,path);
- if(ix==-2&&(flags&DNL_VFS_O_CREAT))ix=create_node_at(p,base,path,NODE_FILE,mode&~p->mask);
+ dnl_ext2_inode_t disk_inode;uint32_t disk_ino=0;int disk_file=0;
+ if(ix==-2&&disk_fs&&!(flags&DNL_VFS_O_CREAT)&&path[0]=='/'&&
+    dnl_ext2_lookup(disk_fs,path,&disk_inode,&disk_ino)==0){
+  if((disk_inode.mode&0xf000u)==0x4000u){unlock_fs(f);return -21;}
+  if((disk_inode.mode&0xf000u)!=0x8000u){unlock_fs(f);return -2;}
+  if((flags&3)!=DNL_VFS_O_RDONLY||(flags&DNL_VFS_O_TRUNC)){unlock_fs(f);return -30;}
+  disk_file=1;
+ }
+ if(ix==-2&&!disk_file&&(flags&DNL_VFS_O_CREAT))ix=create_node_at(p,base,path,NODE_FILE,mode&~p->mask);
  else if(ix>=0&&(flags&DNL_VFS_O_CREAT)&&(flags&DNL_VFS_O_EXCL)){unlock_fs(f);return -17;}
- if(ix<0){unlock_fs(f);return ix;}
- node_t *n=node(ix);if(n->type==NODE_DIR&&(flags&3)!=DNL_VFS_O_RDONLY){unlock_fs(f);return -21;}
- if((flags&DNL_VFS_O_DIRECTORY)&&n->type!=NODE_DIR){unlock_fs(f);return -20;}
- if((flags&DNL_VFS_O_TRUNC)&&n->type==NODE_FILE&&(flags&3)!=DNL_VFS_O_RDONLY)n->size=0;
+ if(ix<0&&!disk_file){unlock_fs(f);return ix;}
+ node_t *n=disk_file?0:node(ix);
+ if(!disk_file&&n->type==NODE_DIR&&(flags&3)!=DNL_VFS_O_RDONLY){unlock_fs(f);return -21;}
+ if(!disk_file&&(flags&DNL_VFS_O_DIRECTORY)&&n->type!=NODE_DIR){unlock_fs(f);return -20;}
+ if(!disk_file&&(flags&DNL_VFS_O_TRUNC)&&n->type==NODE_FILE&&(flags&3)!=DNL_VFS_O_RDONLY)n->size=0;
  int fd=-1,fi=-1;for(int i=3;i<(int)FD_MAX;i++)if(p->fds[i]<0){fd=i;break;}
  for(unsigned i=0;i<FILE_MAX;i++)if(!files[i].used){fi=(int)i;break;}
  if(fd<0||fi<0){unlock_fs(f);return -24;}
- file_t *of=&files[fi];zero(of,sizeof(*of));of->used=1;of->refs=1;of->node=(uint16_t)ix;of->flags=flags;
- of->offset=(flags&DNL_VFS_O_APPEND)?n->size:0;n->open_refs++;p->fds[fd]=(int16_t)fi;unlock_fs(f);return fd;
+ file_t *of=&files[fi];zero(of,sizeof(*of));of->used=1;of->refs=1;of->node=disk_file?0u:(uint16_t)ix;of->flags=flags;
+ if(disk_file){of->kind=2;of->ext2_inode=disk_inode;}
+ of->offset=(flags&DNL_VFS_O_APPEND)?(disk_file?disk_inode.size:n->size):0;
+ if(!disk_file)n->open_refs++;p->fds[fd]=(int16_t)fi;unlock_fs(f);return fd;
 }
 int64_t dnl_vfs_open(uint64_t pid,const char *path,uint32_t flags,uint32_t mode){return dnl_vfs_openat(pid,-100,path,flags,mode);}
 int dnl_vfs_close(uint64_t pid,int fd){uint64_t f=lock_fs();proc_fds_t *p=proc(pid);file_t *of=get_file(p,fd);if(!of){unlock_fs(f);return -9;}int i=p->fds[fd];p->fds[fd]=-1;file_release(i);unlock_fs(f);return 0;}
@@ -120,7 +134,7 @@ int64_t dnl_vfs_read(uint64_t pid,int fd,void *buf,size_t count){
  if(!buf&&count)return -14;if(!count)return 0;
  for(;;){
   uint64_t f=lock_fs();proc_fds_t *p=proc(pid);file_t *of=get_file(p,fd);
-  if(!of||((of->kind==1&&of->pipe_end!=0)||(of->kind==0&&(of->flags&3)==DNL_VFS_O_WRONLY))){unlock_fs(f);return -9;}
+  if(!of||((of->kind==1&&of->pipe_end!=0)||(of->kind!=1&&(of->flags&3)==DNL_VFS_O_WRONLY))){unlock_fs(f);return -9;}
   if(of->kind==1){
    pipe_t *q=of->pipe_index<PIPE_MAX?&pipes[of->pipe_index]:0;
    if(!q||!q->used){unlock_fs(f);return -9;}
@@ -130,6 +144,8 @@ int64_t dnl_vfs_read(uint64_t pid,int fd,void *buf,size_t count){
    int nonblock=(of->flags&DNL_VFS_O_NONBLOCK)!=0;unlock_fs(f);if(nonblock)return -11;
    if(scheduler_sleep_ticks(1u)!=0)scheduler_yield();continue;
   }
+  if(of->kind==2){int64_t got=dnl_ext2_read(disk_fs,&of->ext2_inode,of->offset,buf,count);if(got>0)of->offset+=(uint64_t)got;unlock_fs(f);return got;}
+  if(of->kind==2){unlock_fs(f);return -30;}
   node_t *n=node(of->node);if(!n||n->type==NODE_DIR){unlock_fs(f);return -21;}
   if(of->offset>=n->size){unlock_fs(f);return 0;}
   size_t len=count;if(len>n->size-of->offset)len=(size_t)(n->size-of->offset);
@@ -140,7 +156,7 @@ int64_t dnl_vfs_write(uint64_t pid,int fd,const void *buf,size_t count){
  if(!buf&&count)return -14;if(!count)return 0;
  for(;;){
   uint64_t f=lock_fs();proc_fds_t *p=proc(pid);file_t *of=get_file(p,fd);
-  if(!of||((of->kind==1&&of->pipe_end!=1)||(of->kind==0&&(of->flags&3)==DNL_VFS_O_RDONLY))){unlock_fs(f);return -9;}
+  if(!of||((of->kind==1&&of->pipe_end!=1)||(of->kind!=1&&(of->flags&3)==DNL_VFS_O_RDONLY))){unlock_fs(f);return -9;}
   if(of->kind==1){
    pipe_t *q=of->pipe_index<PIPE_MAX?&pipes[of->pipe_index]:0;
    if(!q||!q->used){unlock_fs(f);return -9;}
@@ -158,14 +174,19 @@ int64_t dnl_vfs_write(uint64_t pid,int fd,const void *buf,size_t count){
   of->offset+=len;if(of->offset>n->size)n->size=of->offset;unlock_fs(f);return len?(int64_t)len:(count?-28:0);
  }
 }
-int64_t dnl_vfs_lseek(uint64_t pid,int fd,int64_t off,int whence){uint64_t f=lock_fs();file_t *of=get_file(proc(pid),fd);if(!of){unlock_fs(f);return -9;}if(of->kind==1){unlock_fs(f);return -29;}node_t *n=node(of->node);int64_t base=whence==0?0:whence==1?(int64_t)of->offset:whence==2?(int64_t)n->size:-1;if(base<0||(off<0&&off < -base)||(off>0&&base>INT64_MAX-off)){unlock_fs(f);return -22;}int64_t result=base+off;if(result<0){unlock_fs(f);return -22;}of->offset=(uint64_t)result;unlock_fs(f);return result;}
+int64_t dnl_vfs_lseek(uint64_t pid,int fd,int64_t off,int whence){uint64_t f=lock_fs();file_t *of=get_file(proc(pid),fd);if(!of){unlock_fs(f);return -9;}if(of->kind==1){unlock_fs(f);return -29;}node_t *n=of->kind==2?0:node(of->node);int64_t size=of->kind==2?(int64_t)of->ext2_inode.size:(n?(int64_t)n->size:-1);int64_t base=whence==0?0:whence==1?(int64_t)of->offset:whence==2?size:-1;if(base<0||(off<0&&off < -base)||(off>0&&base>INT64_MAX-off)){unlock_fs(f);return -22;}int64_t result=base+off;if(result<0){unlock_fs(f);return -22;}of->offset=(uint64_t)result;unlock_fs(f);return result;}
 int dnl_vfs_fstat(uint64_t pid,int fd,dnl_linux_stat_t *s){
  uint64_t f=lock_fs();file_t *of=get_file(proc(pid),fd);int r=-9;
  if(of&&of->kind==1&&s){zero(s,sizeof(*s));s->st_dev=1;s->st_ino=0x80000000u+of->pipe_index;s->st_nlink=1;s->st_mode=0010000|0600;s->st_blksize=PIPE_CAPACITY;r=0;}
+ else if(of&&of->kind==2&&s){zero(s,sizeof(*s));s->st_dev=2;s->st_ino=of->ext2_inode.generation;s->st_nlink=of->ext2_inode.links;s->st_mode=of->ext2_inode.mode;s->st_uid=of->ext2_inode.uid;s->st_gid=of->ext2_inode.gid;s->st_size=of->ext2_inode.size;s->st_blksize=disk_fs->block_size;s->st_blocks=of->ext2_inode.blocks;r=0;}
  else if(of)r=stat_fill(node(of->node),s);
  unlock_fs(f);return r;
 }
-int dnl_vfs_stat(uint64_t pid,const char *path,dnl_linux_stat_t *s){uint64_t f=lock_fs();proc_fds_t *p=proc(pid);int ix=p?resolve(p,path):-24;int r=ix<0?ix:stat_fill(node(ix),s);unlock_fs(f);return r;}
+int dnl_vfs_stat(uint64_t pid,const char *path,dnl_linux_stat_t *s){
+ uint64_t f=lock_fs();proc_fds_t *p=proc(pid);int ix=p?resolve(p,path):-24;int r=ix<0?ix:stat_fill(node(ix),s);
+ if(r==-2&&disk_fs&&path&&path[0]=='/'){dnl_ext2_inode_t in;if(dnl_ext2_lookup(disk_fs,path,&in,0)==0){zero(s,sizeof(*s));s->st_dev=2;s->st_ino=in.generation;s->st_nlink=in.links;s->st_mode=in.mode;s->st_uid=in.uid;s->st_gid=in.gid;s->st_size=in.size;s->st_blksize=disk_fs->block_size;s->st_blocks=in.blocks;r=0;}}
+ unlock_fs(f);return r;
+}
 int64_t dnl_vfs_getdents64(uint64_t pid,int fd,void *buf,size_t count){if(!buf&&count)return -14;uint64_t f=lock_fs();file_t *of=get_file(proc(pid),fd);if(!of){unlock_fs(f);return -9;}if(of->kind==1){unlock_fs(f);return -20;}node_t *dir=node(of->node);if(!dir||dir->type!=NODE_DIR){unlock_fs(f);return -20;}size_t used=0;uint64_t ordinal=0;int ix=dir->child;while(ix>=0&&ordinal<of->offset){ix=nodes[ix].next;ordinal++;}while(ix>=0){node_t *n=node(ix);size_t nl=slen(n->name),reclen=(sizeof(linux_dirent64_t)+nl+1+7)&~(size_t)7;if(reclen>count-used){if(!used){unlock_fs(f);return -22;}break;}linux_dirent64_t *d=(linux_dirent64_t*)((uint8_t*)buf+used);zero(d,reclen);d->ino=n->ino;d->off=(int64_t)(ordinal+1);d->reclen=(uint16_t)reclen;d->type=n->type==NODE_DIR?4:8;scopy(d->name,n->name,nl);used+=reclen;ordinal++;ix=n->next;}of->offset=ordinal;unlock_fs(f);return (int64_t)used;}
 int dnl_vfs_mkdir(uint64_t pid,const char *path,uint32_t mode){uint64_t f=lock_fs();proc_fds_t *p=proc(pid);int r=p?create_node(p,path,NODE_DIR,mode&~p->mask):-24;unlock_fs(f);return r<0?r:0;}
 static int remove_node(uint64_t pid,const char *path,int want_dir){uint64_t f=lock_fs();proc_fds_t *p=proc(pid);if(!p){unlock_fs(f);return -24;}int parent;char name[NAME_MAX+1];int r=resolve_parent(p,path,&parent,name);if(r){unlock_fs(f);return r;}int ix=child_find(parent,name);node_t *n=node(ix);if(!n){unlock_fs(f);return -2;}if(want_dir&&n->type!=NODE_DIR){unlock_fs(f);return -20;}if(!want_dir&&n->type==NODE_DIR){unlock_fs(f);return -21;}if(want_dir&&n->child>=0){unlock_fs(f);return -39;}node_t *par=node(parent);int *unused=0;(void)unused;int16_t *link=&par->child;while(*link>=0&&*link!=ix)link=&nodes[*link].next;if(*link==ix)*link=n->next;n->linked=0;n->parent=-1;n->next=-1;if(!n->open_refs)zero(n,sizeof(*n));unlock_fs(f);return 0;}
