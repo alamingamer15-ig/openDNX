@@ -49,15 +49,15 @@ run_test() {
         "Memory management: working"
     )
 
-    # The kernel intentionally idles after its smoke tests. Stop QEMU as soon
-    # as every expected marker is flushed instead of burning the full 45s cap.
+    # TCG without KVM can be substantially slower, especially for UEFI with
+    # eight vCPUs. Stop as soon as markers appear, but allow slow boots to finish.
     qemu-system-x86_64 \
         -M q35 -cpu qemu64 -smp "$cpu_count" -m 256M -vga std \
         "$@" -cdrom "$ISO" -boot d \
         -display none -monitor none -serial "file:$log" \
         -no-reboot -no-shutdown &
     local qemu_pid=$!
-    local deadline=$((SECONDS + 45))
+    local deadline=$((SECONDS + 180))
     local complete=0
 
     while (( SECONDS < deadline )); do
