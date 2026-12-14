@@ -79,7 +79,7 @@ $(DISK_IMAGE):
 	@mkdir -p $(BUILD_DIR)
 	truncate -s 64M $@
 	mke2fs -q -F -t ext2 -b 1024 -I 128 -O filetype,sparse_super,large_file $@
-	printf "openDNX ext2 VFS test\\n" > $(BUILD_DIR)/ext2-fixture.txt
+	printf "openDNX ext2 VFS test\n" > $(BUILD_DIR)/ext2-fixture.txt
 	debugfs -w -R "write $(BUILD_DIR)/ext2-fixture.txt /readme.txt" $@ >/dev/null 2>&1
 run: $(ISO) $(DISK_IMAGE)
 	qemu-system-x86_64 -M pc -m 256M -cdrom $(ISO) -drive file=$(DISK_IMAGE),format=raw,if=ide,index=0 -boot d -display gtk -serial stdio -no-reboot -no-shutdown
