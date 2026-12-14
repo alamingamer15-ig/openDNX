@@ -1,6 +1,7 @@
 #include "proc/process.h"
 
 #include "arch/x86_64/user_mode.h"
+#include "arch/x86_64/syscall.h"
 #include "mm/pmm.h"
 #include "mm/uaccess.h"
 #include "mm/vmm.h"
@@ -27,6 +28,8 @@ typedef struct {
     uint64_t user_stack_top;
     uint64_t heap_base;
     uint64_t brk_current;
+    uint8_t resume_context;
+    dnl_x86_64_syscall_frame_t fork_frame;
     int exit_status;
     uint8_t resources_pending;
     process_state_t state;
@@ -34,6 +37,8 @@ typedef struct {
     dnl_handle_table_t handles;
     uint8_t kernel_interrupt_stack[16384] __attribute__((aligned(16)));
 } process_t;
+
+extern void dnl_x86_64_enter_user_context(const dnl_x86_64_syscall_frame_t *frame);
 
 static process_t processes[PROCESS_MAX];
 static uint64_t next_pid = DNL_PROCESS_KERNEL_PID + 1u;
@@ -80,6 +85,9 @@ static void clear_process(process_t *process) {
     process->user_stack_top = 0;
     process->heap_base = 0;
     process->brk_current = 0;
+    process->resume_context = 0;
+    for (uint32_t i = 0; i < sizeof(process->fork_frame) / sizeof(uint64_t); ++i)
+        ((uint64_t *)&process->fork_frame)[i] = 0;
     process->exit_status = 0;
     process->resources_pending = 0;
     process->state = PROCESS_FREE;
@@ -93,6 +101,8 @@ static _Noreturn void process_task_entry(void *argument) {
     if (!process || process->state != PROCESS_RUNNING ||
         !__atomic_load_n(&process->address_space.root_physical, __ATOMIC_ACQUIRE))
         for (;;) __asm__ volatile("cli; hlt");
+    if (process->resume_context)
+        dnl_x86_64_enter_user_context(&process->fork_frame);
     dnl_x86_64_enter_user_mode(process->entry, process->user_stack_top);
 }
 
@@ -613,6 +623,122 @@ int process_wait(uint64_t parent_pid, uint64_t child_pid, int *exit_status) {
     return 0;
 }
 
+
+
+int64_t process_fork(const dnl_x86_64_syscall_frame_t *frame) {
+    if (!frame) return -22;
+    const uint64_t parent_pid = process_current_pid();
+    if (!parent_pid || parent_pid == DNL_PROCESS_KERNEL_PID ||
+        dnl_thread_count(parent_pid) != 0)
+        return -11;
+    const uint64_t flags = irq_save();
+    process_t *parent = find_process(parent_pid);
+    if (!parent || parent->state != PROCESS_RUNNING) {
+        irq_restore(flags);
+        return -3;
+    }
+    process_t *child = 0;
+    for (uint32_t i = 1; i < PROCESS_MAX; ++i)
+        if (processes[i].state == PROCESS_FREE) { child = &processes[i]; break; }
+    if (!child) { irq_restore(flags); return -11; }
+    clear_process(child);
+    dnl_handle_table_init(&child->handles);
+    child->pid = next_pid++;
+    child->parent_pid = parent_pid;
+    child->state = PROCESS_RUNNING;
+    child->entry = frame->rcx;
+    child->user_stack_top = frame->user_rsp;
+    child->heap_base = parent->heap_base;
+    child->brk_current = parent->brk_current;
+    child->resume_context = 1;
+    child->fork_frame = *frame;
+    child->fork_frame.rax = 0;
+    if (vmm_address_space_clone(&parent->address_space,
+                                &child->address_space) != 0) {
+        clear_process(child);
+        irq_restore(flags);
+        return -12;
+    }
+    if (dnl_vfs_process_clone(parent_pid, child->pid) != 0) {
+        vmm_address_space_destroy(&child->address_space);
+        clear_process(child);
+        irq_restore(flags);
+        return -12;
+    }
+    const uint64_t creator_affinity = 1ull << scheduler_current_cpu_id();
+    const int task_id = scheduler_create_task(process_task_entry, child,
+                                               DNL_TASK_PRIORITY_NORMAL,
+                                               creator_affinity);
+    if (task_id < 0 ||
+        scheduler_configure_task((uint64_t)task_id, &child->address_space,
+            (uint64_t)(uintptr_t)(child->kernel_interrupt_stack +
+                                  sizeof(child->kernel_interrupt_stack))) != 0) {
+        if (task_id > 0) (void)scheduler_terminate_task((uint64_t)task_id);
+        dnl_vfs_process_close_all(child->pid);
+        vmm_address_space_destroy(&child->address_space);
+        clear_process(child);
+        irq_restore(flags);
+        return -11;
+    }
+    child->task_id = (uint64_t)task_id;
+    if (scheduler_set_affinity((uint64_t)task_id,
+                               cpu_local_online_mask()) != 0) {
+        (void)scheduler_terminate_task((uint64_t)task_id);
+        dnl_vfs_process_close_all(child->pid);
+        vmm_address_space_destroy(&child->address_space);
+        clear_process(child);
+        irq_restore(flags);
+        return -11;
+    }
+    const uint64_t result_pid = child->pid;
+    irq_restore(flags);
+    return (int64_t)result_pid;
+}
+
+int64_t process_wait4(uint64_t parent_pid, int64_t selector, int *status) {
+    if (!parent_pid || !status || (selector != -1 && selector <= 0))
+        return -22;
+    const uint64_t flags = irq_save();
+    process_t *parent = find_process(parent_pid);
+    if (!parent || parent->state != PROCESS_RUNNING) {
+        irq_restore(flags);
+        return -3;
+    }
+    process_t *child = 0;
+    for (uint32_t i = 1; i < PROCESS_MAX; ++i) {
+        if (processes[i].state == PROCESS_FREE ||
+            processes[i].parent_pid != parent_pid)
+            continue;
+        if (selector == -1 || processes[i].pid == (uint64_t)selector) {
+            child = &processes[i];
+            break;
+        }
+    }
+    if (!child) { irq_restore(flags); return -10; }
+    if (child->state == PROCESS_RUNNING || child->state == PROCESS_REAPING) {
+        irq_restore(flags);
+        return DNL_PROCESS_WAIT_RUNNING;
+    }
+    const uint64_t child_pid = child->pid;
+    *status = (child->exit_status & 0xff) << 8;
+    const int cleanup = child->resources_pending != 0;
+    if (cleanup) {
+        child->resources_pending = 0;
+        child->state = PROCESS_REAPING;
+        irq_restore(flags);
+        dnl_handle_table_close_all(&child->handles);
+        dnl_vfs_process_close_all(child_pid);
+        vmm_address_space_destroy(&child->address_space);
+        const uint64_t finish = irq_save();
+        if (child->state == PROCESS_REAPING && child->pid == child_pid)
+            clear_process(child);
+        irq_restore(finish);
+    } else {
+        clear_process(child);
+        irq_restore(flags);
+    }
+    return (int64_t)child_pid;
+}
 
 uint64_t process_brk(uint64_t requested) {
     const uint64_t pid = process_current_pid();
