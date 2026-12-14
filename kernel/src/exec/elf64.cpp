@@ -147,6 +147,22 @@ int validate_and_plan(const uint8_t *image, uint64_t image_size,
 
 } // namespace
 
+
+extern "C" int elf64_parse_image(const uint8_t *image, uint64_t image_size,
+                                  dnl_elf64_load_segment_t *segments,
+                                  uint32_t *segment_count,
+                                  uint64_t *entry_out) {
+    if (!segments || !segment_count || !entry_out)
+        return -1;
+    Elf64Header header{};
+    uint32_t count = 0;
+    if (validate_and_plan(image, image_size, header, segments, count) != 0)
+        return -1;
+    *segment_count = count;
+    *entry_out = header.entry;
+    return 0;
+}
+
 extern "C" int elf64_load_process(uint64_t parent_pid, const uint8_t *image,
                                    uint64_t image_size, uint8_t priority,
                                    uint64_t *pid_out) {
