@@ -17,8 +17,12 @@ static uint8_t io[4096];
 static uint8_t sector_io[512];
 static uint8_t inode_io[4096];
 static uint8_t dir_io[4096];
+static uint8_t bitmap_io[4096];
+static uint8_t zero_io[4096];
 static uint16_t rd16(const uint8_t*p){return (uint16_t)p[0]|((uint16_t)p[1]<<8);}
 static uint32_t rd32(const uint8_t*p){return (uint32_t)p[0]|((uint32_t)p[1]<<8)|((uint32_t)p[2]<<16)|((uint32_t)p[3]<<24);}
+static void wr16(uint8_t*p,uint16_t v){p[0]=(uint8_t)v;p[1]=(uint8_t)(v>>8);}
+static void wr32(uint8_t*p,uint32_t v){p[0]=(uint8_t)v;p[1]=(uint8_t)(v>>8);p[2]=(uint8_t)(v>>16);p[3]=(uint8_t)(v>>24);}
 /* The block layer exposes sectors, while ext2 metadata can start at any byte
  * offset. This helper bridges the two and handles unaligned reads safely. */
 static int read_bytes(dnl_ext2_fs_t*f,uint64_t off,void*out,size_t n){
@@ -62,6 +66,79 @@ static int inode_read(dnl_ext2_fs_t*f,uint32_t ino,dnl_ext2_inode_t*out){
  for(unsigned i=0;i<15;i++)out->block[i]=rd32(p+40+i*4u);
  out->generation=rd32(p+100);out->file_acl=rd32(p+104);out->dir_acl=rd32(p+108);out->faddr=rd32(p+112);if((out->mode&EXT2_S_IFMT)==EXT2_S_IFMT)return -1;return 0;
 }
+/* Persist the fields this driver owns without overwriting newer ext2 inode
+ * extensions (for example, high UID/GID words in larger inode records). */
+static int inode_store(dnl_ext2_fs_t*f,uint32_t ino,const dnl_ext2_inode_t*in){
+ uint64_t off;int r=inode_location(f,ino,&off);if(r)return r;
+ uint8_t raw[4];
+ wr16(raw,in->mode);if((r=write_bytes(f,off,raw,2))!=0)return r;
+ wr16(raw,in->uid);if((r=write_bytes(f,off+2,raw,2))!=0)return r;
+ wr32(raw,in->size);if((r=write_bytes(f,off+4,raw,4))!=0)return r;
+ wr32(raw,in->atime);if((r=write_bytes(f,off+8,raw,4))!=0)return r;
+ wr32(raw,in->ctime);if((r=write_bytes(f,off+12,raw,4))!=0)return r;
+ wr32(raw,in->mtime);if((r=write_bytes(f,off+16,raw,4))!=0)return r;
+ wr32(raw,in->dtime);if((r=write_bytes(f,off+20,raw,4))!=0)return r;
+ wr16(raw,(uint16_t)in->gid);if((r=write_bytes(f,off+24,raw,2))!=0)return r;
+ wr16(raw,(uint16_t)in->links);if((r=write_bytes(f,off+26,raw,2))!=0)return r;
+ wr32(raw,in->blocks);if((r=write_bytes(f,off+28,raw,4))!=0)return r;
+ wr32(raw,in->flags);if((r=write_bytes(f,off+32,raw,4))!=0)return r;
+ for(unsigned i=0;i<15;i++){wr32(raw,in->block[i]);if((r=write_bytes(f,off+40+i*4u,raw,4))!=0)return r;}
+ return 0;
+}
+
+/* Allocate one physical data block by setting its group bitmap bit before
+ * returning it. ext2 stores free-block counters in both the group descriptor
+ * and superblock, so both copies are updated as part of the same operation. */
+static int alloc_block(dnl_ext2_fs_t*f,uint32_t*out){
+ if(!f||!out||!dnl_ext2_writable(f))return -30;
+ for(uint32_t g=0;g<f->groups_count;g++){
+  uint64_t gd=(uint64_t)(f->first_data_block+1u)*f->block_size+(uint64_t)g*32u;
+  uint8_t desc[32];if(read_bytes(f,gd,desc,sizeof(desc))!=0)return -5;
+  uint32_t free_count=rd16(desc+12),bitmap=rd32(desc);
+  if(!free_count||!bitmap)continue;
+  if(read_block(f,bitmap,bitmap_io)!=0)return -5;
+  uint32_t group_first=f->first_data_block+g*f->blocks_per_group;
+  uint32_t group_blocks=f->blocks_count-group_first;
+  if(group_blocks>f->blocks_per_group)group_blocks=f->blocks_per_group;
+  uint32_t limit=group_blocks;if(limit>f->block_size*8u)limit=f->block_size*8u;
+  for(uint32_t bit=0;bit<limit;bit++){
+   if(bitmap_io[bit>>3]&(1u<<(bit&7u)))continue;
+   uint32_t block=group_first+bit;if(!block||block>=f->blocks_count)continue;
+   bitmap_io[bit>>3]|=(uint8_t)(1u<<(bit&7u));
+   if(write_bytes(f,(uint64_t)bitmap*f->block_size,bitmap_io,f->block_size)!=0)return -5;
+   uint8_t count_raw[2];wr16(count_raw,(uint16_t)(free_count-1u));
+   if(write_bytes(f,gd+12,count_raw,2)!=0)return -5;
+   uint8_t sb_raw[4];uint8_t sb[4];
+   if(read_bytes(f,1024u+12u,sb,4)!=0)return -5;
+   uint32_t total_free=rd32(sb);if(total_free)wr32(sb_raw,total_free-1u);else wr32(sb_raw,0);
+   if(write_bytes(f,1024u+12u,sb_raw,4)!=0)return -5;
+   for(uint32_t j=0;j<f->block_size;j++)zero_io[j]=0;
+   if(write_bytes(f,(uint64_t)block*f->block_size,zero_io,f->block_size)!=0)return -5;
+   *out=block;return 0;
+  }
+ }
+ return -28;
+}
+
+/* Add a block to an inode. This implementation supports ext2 direct and
+ * single-indirect addressing; it refuses double/triple-indirect growth rather
+ * than corrupting pointer tables it cannot yet manage. */
+static int map_block_alloc(dnl_ext2_fs_t*f,dnl_ext2_inode_t*in,uint32_t ino,uint32_t logical,uint32_t*out){
+ uint32_t per=f->block_size/4u,block=0;
+ if(logical<12u){
+  block=in->block[logical];
+  if(!block){if(alloc_block(f,&block)!=0)return -28;in->block[logical]=block;in->blocks+=f->block_size/512u;if(inode_store(f,ino,in)!=0)return -5;}
+ }else{
+  logical-=12u;if(logical>=per)return -27;
+  uint32_t table=in->block[12];
+  if(!table){if(alloc_block(f,&table)!=0)return -28;in->block[12]=table;in->blocks+=f->block_size/512u;if(inode_store(f,ino,in)!=0)return -5;}
+  if(read_block(f,table,io)!=0)return -5;
+  block=rd32(io+logical*4u);
+  if(!block){if(alloc_block(f,&block)!=0)return -28;wr32(io+logical*4u,block);if(write_bytes(f,(uint64_t)table*f->block_size,io,f->block_size)!=0)return -5;in->blocks+=f->block_size/512u;if(inode_store(f,ino,in)!=0)return -5;}
+ }
+ *out=block;return 0;
+}
+
 /* Translate a file-relative block number into a disk block. ext2's first
  * twelve pointers are direct; the remaining pointers add one, two, or three
  * levels of indirection. A zero pointer represents a hole/unallocated block. */
@@ -92,7 +169,7 @@ int dnl_ext2_mount(dnl_ext2_fs_t*f,dnl_block_device_t*d){
  uint32_t compat=rd32(sb+92),ro_compat=rd32(sb+100);
  if((compat&EXT2_FEATURE_COMPAT_HAS_JOURNAL)||(ro_compat&~EXT2_FEATURE_RO_COMPAT_SUPPORTED))return -1;
  f->device=d;f->block_size=block_size;f->inodes_per_group=rd32(sb+40);f->blocks_per_group=rd32(sb+32);f->inode_size=rd16(sb+88);if(!f->inode_size)f->inode_size=128;
- f->first_data_block=rd32(sb+20);f->feature_compat=compat;f->feature_incompat=incompat;f->feature_ro_compat=ro_compat;
+ f->first_data_block=rd32(sb+20);f->blocks_count=blocks;f->inodes_count=rd32(sb);f->feature_compat=compat;f->feature_incompat=incompat;f->feature_ro_compat=ro_compat;
  uint32_t blocks=rd32(sb+4);if(!f->blocks_per_group||blocks<=f->first_data_block)return -1;
  uint32_t groups=(blocks-f->first_data_block+f->blocks_per_group-1u)/f->blocks_per_group;
  f->groups_count=groups;f->mounted=(f->inodes_per_group&&f->blocks_per_group&&groups&&f->inode_size>=128&&f->inode_size<=block_size)?1u:0u;return f->mounted?0:-1;
@@ -133,27 +210,41 @@ int dnl_ext2_chmod(dnl_ext2_fs_t*f,uint32_t ino,uint16_t mode){
  r=write_bytes(f,off,raw,sizeof(raw));if(r)return r;
  return dnl_block_flush(f->device)==0?0:-5;
 }
-/* Current write path is deliberately in-place: it never allocates blocks or
- * changes inode size. Requests are clipped at EOF until ext2 allocation,
- * directory mutation, and inode-size updates are implemented. */
-int64_t dnl_ext2_write(dnl_ext2_fs_t*f,const dnl_ext2_inode_t*in,uint32_t ino,uint64_t off,const void*buffer,size_t count){
- (void)ino;
+/* Write file data, allocating direct/single-indirect blocks as needed.
+ * This extends regular files at EOF and supports sparse offsets by allocating
+ * and zero-filling the intervening blocks. */
+int64_t dnl_ext2_write(dnl_ext2_fs_t*f,dnl_ext2_inode_t*in,uint32_t ino,uint64_t off,const void*buffer,size_t count){
  if(!dnl_ext2_writable(f))return -30;
  if(!in||(!buffer&&count)||(in->mode&EXT2_S_IFMT)!=0x8000u)return -22;
- if(off>in->size)return -22;
- if(count>in->size-off)count=(size_t)(in->size-off);
+ if(off>0xffffffffu||count>0xffffffffu-off)return -27;
+ if(!count)return 0;
+ uint64_t end=off+count;
+ if(end>0xffffffffu)return -27;
+ /* Zero any gap between the previous EOF and the new write position. */
+ uint64_t cursor=in->size;
+ while(cursor<off){
+  uint32_t logical=(uint32_t)(cursor/f->block_size),within=(uint32_t)(cursor%f->block_size),phys;
+  int r=map_block_alloc(f,in,ino,logical,&phys);if(r)return r;
+  if(read_block(f,phys,dir_io)!=0)return -5;
+  size_t n=f->block_size-within;if(n>off-cursor)n=(size_t)(off-cursor);
+  for(size_t i=0;i<n;i++)dir_io[within+i]=0;
+  if(write_bytes(f,(uint64_t)phys*f->block_size,dir_io,f->block_size)!=0)return -5;
+  cursor+=n;
+ }
  const uint8_t*s=buffer;size_t done=0;
  while(done<count){
   uint64_t pos=off+done;uint32_t logical=(uint32_t)(pos/f->block_size);
   uint32_t within=(uint32_t)(pos%f->block_size),phys;
-  if(map_block(f,in,logical,&phys)!=0)return done?(int64_t)done:-5;
+  int r=map_block_alloc(f,in,ino,logical,&phys);if(r)return done?(int64_t)done:r;
   if(read_block(f,phys,dir_io)!=0)return done?(int64_t)done:-5;
   size_t take=f->block_size-within;if(take>count-done)take=count-done;
   for(size_t i=0;i<take;i++)dir_io[within+i]=s[done+i];
-  int r=write_bytes(f,(uint64_t)phys*f->block_size,dir_io,f->block_size);
-  if(r)return done?(int64_t)done:r;
+  if(write_bytes(f,(uint64_t)phys*f->block_size,dir_io,f->block_size)!=0)return done?(int64_t)done:-5;
   done+=take;
  }
- if(done&&dnl_block_flush(f->device)!=0)return done?(int64_t)done:-5;
+ if(end>in->size)in->size=(uint32_t)end;
+ in->mtime=in->ctime;
+ if(inode_store(f,ino,in)!=0)return done?(int64_t)done:-5;
+ if(dnl_block_flush(f->device)!=0)return done?(int64_t)done:-5;
  return (int64_t)done;
 }
