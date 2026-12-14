@@ -436,6 +436,45 @@ static int64_t linux_sys_delete_module(uint64_t user_name, uint64_t flags) {
 }
 
 
+
+static int64_t linux_sys_execve(dnl_x86_64_syscall_frame_t *frame) {
+    const uint64_t pid=process_current_pid();
+    dnl_address_space_t *space=process_get_address_space(pid);
+    if(!space)return -14;
+    char path[256];
+    int copied=copy_user_path(space,frame->rdi,path,sizeof(path));
+    if(copied)return copied;
+    int64_t fd=dnl_vfs_open(pid,path,DNL_VFS_O_RDONLY,0);
+    if(fd<0)return fd;
+    dnl_linux_stat_t st;
+    int result=dnl_vfs_fstat(pid,(int)fd,&st);
+    if(result||st.st_size<=0||(uint64_t)st.st_size>LINUX_MODULE_IMAGE_MAX){
+        (void)dnl_vfs_close(pid,(int)fd);
+        return result?result:-8;
+    }
+    size_t size=(size_t)st.st_size;
+    uint8_t *image=(uint8_t *)kmalloc(size);
+    if(!image){(void)dnl_vfs_close(pid,(int)fd);return -12;}
+    size_t done=0;
+    while(done<size){
+        int64_t n=dnl_vfs_read(pid,(int)fd,image+done,size-done);
+        if(n<0){result=(int)n;break;}
+        if(!n){result=-8;break;}
+        done+=(size_t)n;
+    }
+    (void)dnl_vfs_close(pid,(int)fd);
+    if(done==size){
+        dnl_elf64_load_segment_t segments[DNL_ELF64_MAX_LOAD_SEGMENTS];
+        uint32_t count=0;uint64_t entry=0;
+        result=elf64_parse_image(image,size,segments,&count,&entry);
+        if(!result)
+            result=process_exec_elf(frame,image,size,segments,count,entry,
+                                    frame->rsi,frame->rdx);
+    }
+    (void)kfree(image);
+    return result;
+}
+
 static int64_t linux_sys_clone(const dnl_x86_64_syscall_frame_t *frame) {
     if (!frame) return -22;
     const uint64_t flags = frame->rdi;
@@ -576,6 +615,8 @@ int64_t dnl_x86_64_syscall_dispatch(
         return linux_sys_clock_gettime((int64_t)frame->rdi, frame->rsi);
     case DNL_LINUX_X86_64_NR_NANOSLEEP:
         return linux_sys_nanosleep(frame->rdi, frame->rsi);
+    case DNL_LINUX_X86_64_NR_EXECVE:
+        return linux_sys_execve(frame);
     case DNL_LINUX_X86_64_NR_FORK:
         return process_fork(frame);
     case DNL_LINUX_X86_64_NR_CLONE:
