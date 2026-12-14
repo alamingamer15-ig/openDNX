@@ -434,6 +434,41 @@ static int64_t linux_sys_delete_module(uint64_t user_name, uint64_t flags) {
     return dnl_kmod_unload(name) == 0 ? 0 : -16;
 }
 
+
+static int64_t linux_sys_clone(const dnl_x86_64_syscall_frame_t *frame) {
+    /* Process-style clone (fork semantics). Shared-VM thread clone flags are
+       rejected until task-group and TLS lifetime management are available. */
+    const uint64_t flags = frame->rdi;
+    if ((flags != 0 && flags != 17u) || frame->rsi || frame->rdx ||
+        frame->r10 || frame->r8)
+        return -22;
+    return process_fork(frame);
+}
+static int64_t linux_sys_wait4(int64_t selector,uint64_t user_status,
+                               uint64_t options,uint64_t user_usage) {
+    if ((options & ~1ull) || user_usage)
+        return -22;
+    dnl_address_space_t *space =
+        process_get_address_space(process_current_pid());
+    if (!space) return -14;
+    if (user_status &&
+        vmm_user_range_valid(space,user_status,sizeof(int),1) != 0)
+        return -14;
+    for (;;) {
+        int status=0;
+        int64_t result=process_wait4(process_current_pid(),selector,&status);
+        if (result==DNL_PROCESS_WAIT_RUNNING) {
+            if (options & 1u) return 0;
+            if (scheduler_sleep_ticks(1u)!=0) scheduler_yield();
+            continue;
+        }
+        if (result<0) return result;
+        if (user_status && copy_to_user(space,user_status,&status,sizeof(status))!=0)
+            return -14;
+        return result;
+    }
+}
+
 int64_t dnl_x86_64_syscall_dispatch(
     const dnl_x86_64_syscall_frame_t *frame) {
     if (!frame)
@@ -518,6 +553,13 @@ int64_t dnl_x86_64_syscall_dispatch(
         return linux_sys_clock_gettime((int64_t)frame->rdi, frame->rsi);
     case DNL_LINUX_X86_64_NR_NANOSLEEP:
         return linux_sys_nanosleep(frame->rdi, frame->rsi);
+    case DNL_LINUX_X86_64_NR_FORK:
+        return process_fork(frame);
+    case DNL_LINUX_X86_64_NR_CLONE:
+        return linux_sys_clone(frame);
+    case DNL_LINUX_X86_64_NR_WAIT4:
+        return linux_sys_wait4((int64_t)frame->rdi,frame->rsi,
+                               frame->rdx,frame->r10);
     case DNL_LINUX_X86_64_NR_EXIT_GROUP:
         process_exit_current((int)(frame->rdi & 0xffu));
         __builtin_unreachable();
