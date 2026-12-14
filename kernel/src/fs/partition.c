@@ -155,3 +155,29 @@ int dnl_partition_scan(dnl_block_device_t *device,
             return scan_gpt(device, partitions, sector);
     return scan_mbr(device, partitions, sector);
 }
+
+typedef struct { dnl_block_device_t *disk; uint64_t first; uint64_t count; } partition_context_t;
+static partition_context_t partition_contexts[DNL_PARTITION_MAX];
+static int partition_read(void *context,uint64_t first,uint32_t count,void *buffer){
+    partition_context_t *p=context;
+    if(!p||!p->disk||!count||first>=p->count||(uint64_t)count>p->count-first)return -1;
+    return dnl_block_read(p->disk,p->first+first,count,buffer);
+}
+static int partition_write(void *context,uint64_t first,uint32_t count,const void *buffer){
+    partition_context_t *p=context;
+    if(!p||!p->disk||!count||first>=p->count||(uint64_t)count>p->count-first)return -1;
+    return dnl_block_write(p->disk,p->first+first,count,buffer);
+}
+static int partition_flush(void *context){
+    partition_context_t *p=context;
+    return p&&p->disk?dnl_block_flush(p->disk):-1;
+}
+static const dnl_block_ops_t partition_ops={partition_read,partition_write,partition_flush};
+int dnl_partition_device_init(dnl_block_device_t *disk,const dnl_partition_list_t *list,uint32_t index,dnl_block_device_t *out){
+    if(!disk||!list||!out||index>=list->count||index>=DNL_PARTITION_MAX)return -1;
+    const dnl_partition_t *entry=&list->entries[index];
+    if(!entry->block_count||entry->first_lba>=disk->block_count||entry->block_count>disk->block_count-entry->first_lba)return -1;
+    partition_context_t *ctx=&partition_contexts[index];
+    ctx->disk=disk;ctx->first=entry->first_lba;ctx->count=entry->block_count;
+    return dnl_block_device_init(out,&partition_ops,ctx,entry->block_count,disk->block_size,disk->flags);
+}
