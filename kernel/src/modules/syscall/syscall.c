@@ -340,6 +340,7 @@ static int64_t linux_sys_init_module(uint64_t user_image,
 }
 
 #define LINUX_MODULE_IMAGE_MAX (512u * 1024u)
+#define LINUX_EXEC_IMAGE_MAX (16u * 1024u * 1024u)
 #define LINUX_S_IFMT  0170000u
 #define LINUX_S_IFREG 0100000u
 
@@ -450,7 +451,7 @@ static int64_t linux_sys_execve(dnl_x86_64_syscall_frame_t *frame) {
     dnl_linux_stat_t st;
     int result=dnl_vfs_fstat(pid,(int)fd,&st);
     if(!result&&!(st.st_mode&0111u))result=-13;
-    if(result||st.st_size<=0||(uint64_t)st.st_size>LINUX_MODULE_IMAGE_MAX){
+    if(result||st.st_size<=0||(uint64_t)st.st_size>LINUX_EXEC_IMAGE_MAX){
         (void)dnl_vfs_close(pid,(int)fd);
         return result?result:-8;
     }
