@@ -844,6 +844,8 @@ static void process_self_test(void) {
     process_test_terminated = 0;
     if (process_init() != 0)
         kernel_test_halt("Process: initialization failed");
+    if (root_ext2.mounted && dnl_vfs_mount_ext2(&root_ext2) == 0)
+        serial_write("VFS: ext2 read-only files mounted for persistent file access\n");
     if (dnl_vfs_self_test() != 0)
         kernel_test_halt("VFS: RAM filesystem self-test failed");
     serial_write("VFS: RAM filesystem create/read/write/seek/stat/directory/unlink tests passed\n");
