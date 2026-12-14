@@ -51,7 +51,8 @@ jobs:
           readelf -h build/kernel.elf | grep -q 'Advanced Micro Devices X86-64'
           xorriso -indev build/def-not-linux.iso -report_el_torito plain
       - name: Boot BIOS and UEFI configurations
-        run: bash scripts/qemu-smoke-test.sh build/def-not-linux.iso
+        run: |
+          bash scripts/qemu-smoke-test.sh build/def-not-linux.iso
           bash scripts/qemu-ext2-smoke-test.sh build/def-not-linux.iso build/disk-ext2.img
       - name: Upload x86_64 outputs
         if: always()
@@ -63,6 +64,7 @@ jobs:
             build/def-not-linux.iso
             build/disk-ext2.img
             build/qemu-serial-*.log
+            build/qemu-ext2-serial.log
           if-no-files-found: warn
           retention-days: 14
 
