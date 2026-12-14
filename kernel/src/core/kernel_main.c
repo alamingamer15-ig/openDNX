@@ -845,9 +845,13 @@ static void process_self_test(void) {
     if (process_init() != 0)
         kernel_test_halt("Process: initialization failed");
     if (root_ext2.mounted && dnl_vfs_mount_ext2(&root_ext2) == 0) {
-        serial_write("VFS: ext2 read-only files mounted for persistent file access\n");
+        serial_write("VFS: ext2 filesystem mounted for persistent file access\n");
         static const char expected_disk_text[] = "openDNX ext2 VFS test\n";
         char disk_text[sizeof(expected_disk_text)] = {0};
+        dnl_linux_stat_t disk_status;
+        if (dnl_vfs_stat(1, "/readme.txt", &disk_status) != 0)
+            kernel_test_halt("ext2: stat before write/chmod failed");
+        const uint32_t original_mode = disk_status.st_mode & 07777u;
         int64_t disk_fd = dnl_vfs_open(1, "/readme.txt", DNL_VFS_O_RDONLY, 0);
         if (disk_fd < 3 ||
             dnl_vfs_read(1, (int)disk_fd, disk_text,
@@ -858,8 +862,31 @@ static void process_self_test(void) {
             if (disk_text[i] != expected_disk_text[i])
                 kernel_test_halt("ext2: persistent file contents mismatch");
         if (dnl_vfs_close(1, (int)disk_fd) != 0)
-            kernel_test_halt("ext2: VFS file close failed");
-        serial_write("[ext2] read-only VFS file test passed\n");
+            kernel_test_halt("ext2: VFS read close failed");
+        if (dnl_vfs_chmod(1, "/readme.txt", original_mode ^ 0100u) != 0 ||
+            dnl_vfs_stat(1, "/readme.txt", &disk_status) != 0 ||
+            (disk_status.st_mode & 07777u) != (original_mode ^ 0100u))
+            kernel_test_halt("ext2: persistent chmod failed");
+        disk_fd = dnl_vfs_open(1, "/readme.txt", DNL_VFS_O_RDWR, 0);
+        if (disk_fd < 3)
+            kernel_test_halt("ext2: writable open failed");
+        const char replacement = 'O';
+        char verify = 0;
+        if (dnl_vfs_lseek(1, (int)disk_fd, 0, 0) != 0 ||
+            dnl_vfs_write(1, (int)disk_fd, &replacement, 1u) != 1 ||
+            dnl_vfs_lseek(1, (int)disk_fd, 0, 0) != 0 ||
+            dnl_vfs_read(1, (int)disk_fd, &verify, 1u) != 1 ||
+            verify != replacement)
+            kernel_test_halt("ext2: persistent in-place write/readback failed");
+        const char original = expected_disk_text[0];
+        if (dnl_vfs_lseek(1, (int)disk_fd, 0, 0) != 0 ||
+            dnl_vfs_write(1, (int)disk_fd, &original, 1u) != 1 ||
+            dnl_vfs_close(1, (int)disk_fd) != 0 ||
+            dnl_vfs_chmod(1, "/readme.txt", original_mode) != 0 ||
+            dnl_vfs_stat(1, "/readme.txt", &disk_status) != 0 ||
+            (disk_status.st_mode & 07777u) != original_mode)
+            kernel_test_halt("ext2: persistent test cleanup failed");
+        serial_write("[ext2] VFS persistent write + chmod test passed\n");
     }
     if (dnl_vfs_self_test() != 0)
         kernel_test_halt("VFS: RAM filesystem self-test failed");

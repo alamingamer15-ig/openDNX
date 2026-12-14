@@ -25,8 +25,8 @@ trap cleanup EXIT
 
 deadline=$((SECONDS + 120))
 while (( SECONDS < deadline )); do
-    if [[ -f "$LOG" ]] && grep -Fq "[ext2] read-only VFS file test passed" "$LOG"; then
-        echo "ATA PIO + ext2 + VFS persistent read test passed."
+    if [[ -f "$LOG" ]] && grep -Fq "[ext2] VFS persistent write + chmod test passed" "$LOG"; then
+        echo "ATA PIO + ext2 + VFS persistent write/chmod test passed."
         exit 0
     fi
     if ! kill -0 "$qemu_pid" 2>/dev/null; then
