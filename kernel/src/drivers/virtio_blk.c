@@ -32,7 +32,7 @@ typedef struct __attribute__((packed)) {
     uint32_t id, length;
 } virtq_used_elem_t;
 typedef struct __attribute__((packed)) {
-    uint16_t flags, index;
+    uint16_t flags; volatile uint16_t index;
     virtq_used_elem_t ring[VIRTIO_QUEUE_MAX];
 } virtq_used_t;
 typedef struct __attribute__((packed)) {
@@ -197,8 +197,8 @@ int dnl_virtio_blk_init(void) {
         return -1;
     }
     desc = (virtq_desc_t *)queue_memory;
-    avail = (virtq_avail_t *)((uint8_t *)queue_memory + 8192u);
-    used = (virtq_used_t *)((uint8_t *)queue_memory + 4096u);
+    avail = (virtq_avail_t *)((uint8_t *)queue_memory + 4096u);
+    used = (virtq_used_t *)((uint8_t *)queue_memory + 8192u);
     if (dnl_dma_map_single(&request_header, sizeof(request_header),
             VIRTIO_DMA_MASK, DNL_DMA_TO_DEVICE, &header_dma) != 0 ||
         dnl_dma_map_single(&request_status, sizeof(request_status),
