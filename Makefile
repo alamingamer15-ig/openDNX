@@ -12,6 +12,8 @@ I686_ISO := $(BUILD_DIR)/def-not-linux-i686.iso
 AARCH64_KERNEL := $(BUILD_DIR)/kernel-aarch64.elf
 AARCH64_IMAGE := $(BUILD_DIR)/kernel-aarch64.img
 DISK_IMAGE := $(BUILD_DIR)/disk-ext2.img
+BUSYBOX := $(BUILD_DIR)/busybox
+INIT_ELF := $(BUILD_DIR)/init.elf
 C_SOURCES := $(shell find kernel/src -type f -name '*.c' ! -path 'kernel/src/arch/i686/*' ! -path 'kernel/src/arch/aarch64/*' | sort)
 ASM_SOURCES := $(shell find kernel/src -type f -name '*.S' ! -path 'kernel/src/arch/i686/*' ! -path 'kernel/src/arch/aarch64/*' | sort)
 CXX_SOURCES := $(shell find kernel/src -type f -name '*.cpp' ! -path 'kernel/src/arch/i686/*' ! -path 'kernel/src/arch/aarch64/*' | sort)
@@ -22,12 +24,21 @@ CXXFLAGS := -std=c++23 -O2 -Wall -Wextra -Wpedantic -ffreestanding -fno-builtin 
 CFLAGS := -std=c11 -O2 -Wall -Wextra -Wpedantic -ffreestanding -fno-builtin -fno-stack-protector -fno-pic -fno-pie -fno-asynchronous-unwind-tables -fno-unwind-tables -m64 -mcmodel=small -mno-red-zone -mgeneral-regs-only -mno-mmx -mno-sse -mno-sse2
 I686_CFLAGS := -m32 -std=c11 -O2 -Wall -Wextra -Wpedantic -ffreestanding -fno-builtin -fno-stack-protector -fno-pic -fno-pie -fno-asynchronous-unwind-tables -fno-unwind-tables
 AARCH64_CFLAGS := -std=c11 -O2 -Wall -Wextra -Wpedantic -ffreestanding -fno-builtin -fno-stack-protector -fno-pic -fno-pie -fno-asynchronous-unwind-tables -fno-unwind-tables -mgeneral-regs-only -march=armv8-a
-.PHONY: all kernel iso kernel-i686 iso-i686 kernel-aarch64 image-aarch64 disk-image run clean
+.PHONY: all kernel iso kernel-i686 iso-i686 kernel-aarch64 image-aarch64 busybox init userspace disk-image run clean
 all: kernel kernel-i686 kernel-aarch64
 kernel: $(KERNEL)
 kernel-i686: $(I686_KERNEL)
 kernel-aarch64: $(AARCH64_KERNEL)
 image-aarch64: $(AARCH64_IMAGE)
+busybox: $(BUSYBOX)
+init: $(INIT_ELF)
+userspace: $(BUSYBOX) $(INIT_ELF)
+$(BUSYBOX): scripts/build-busybox.sh
+\tbash scripts/build-busybox.sh
+$(INIT_ELF): userspace/init.S
+\t@mkdir -p $(BUILD_DIR)
+\t$(CC) -nostdlib -static -no-pie -Wl,-Ttext-segment=0x100000000 -Wl,--build-id=none -o $@ $<
+\t@readelf -h $@ | grep -q 'Type:.*EXEC'
 $(KERNEL): $(OBJECTS) kernel/linker/x86_64.ld
 	$(LD) -nostdlib -static -z max-page-size=0x1000 -T kernel/linker/x86_64.ld --build-id=none -o $@ $(OBJECTS)
 	@file $@
@@ -74,7 +85,7 @@ iso-i686: $(I686_ISO)
 $(I686_ISO): $(I686_KERNEL) grub/grub-i686.cfg scripts/make-i686-iso.sh
 	bash scripts/make-i686-iso.sh "$(I686_KERNEL)" "$@"
 disk-image: $(DISK_IMAGE)
-$(DISK_IMAGE):
+$(DISK_IMAGE): $(BUSYBOX) $(INIT_ELF)
 	@command -v mke2fs >/dev/null || { echo 'mke2fs is required (install e2fsprogs).' >&2; exit 1; }
 	@mkdir -p $(BUILD_DIR)
 	truncate -s 64M $@
