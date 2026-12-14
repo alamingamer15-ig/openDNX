@@ -237,6 +237,113 @@ static int dir_find(dnl_ext2_fs_t*f,const dnl_ext2_inode_t*dir,const char*name,u
  }
  return -1;
 }
+/* Allocate an inode from a group's inode bitmap. ext2 reserves low inode
+ * numbers for filesystem metadata, so ordinary allocations start at
+ * s_first_ino (or inode 11 on old revision-0 filesystems). */
+static int alloc_inode(dnl_ext2_fs_t *f,uint32_t *out){
+ uint8_t sb[4];if(read_bytes(f,1024u+84u,sb,4)!=0)return -5;
+ uint32_t first=rd32(sb);if(first<11u)first=11u;
+ for(uint32_t g=0;g<f->groups_count;g++){
+  uint64_t gd=(uint64_t)(f->first_data_block+1u)*f->block_size+(uint64_t)g*32u;
+  uint8_t desc[32];if(read_bytes(f,gd,desc,sizeof(desc))!=0)return -5;
+  uint32_t bitmap=rd32(desc+4),free_count=rd16(desc+14);
+  if(!bitmap||!free_count||read_block(f,bitmap,bitmap_io)!=0)continue;
+  uint32_t group_first=g*f->inodes_per_group+1u;
+  uint32_t limit=f->inodes_per_group;if(limit>f->block_size*8u)limit=f->block_size*8u;
+  for(uint32_t bit=0;bit<limit;bit++){
+   uint32_t ino=group_first+bit;
+   if(ino<first||ino>f->inodes_count)continue;
+   if(bitmap_io[bit>>3]&(1u<<(bit&7u)))continue;
+   bitmap_io[bit>>3]|=(uint8_t)(1u<<(bit&7u));
+   if(write_bytes(f,(uint64_t)bitmap*f->block_size,bitmap_io,f->block_size)!=0)return -5;
+   uint8_t raw[4];wr16(raw,(uint16_t)(free_count-1u));
+   if(write_bytes(f,gd+14u,raw,2)!=0)return -5;
+   if(read_bytes(f,1024u+16u,raw,4)!=0)return -5;
+   uint32_t total=rd32(raw);wr32(raw,total?total-1u:0u);
+   if(write_bytes(f,1024u+16u,raw,4)!=0)return -5;
+   uint64_t off;if(inode_location(f,ino,&off)!=0)return -5;
+   for(uint32_t j=0;j<f->inode_size;j++)zero_io[j]=0;
+   if(write_bytes(f,off,zero_io,f->inode_size)!=0)return -5;
+   *out=ino;return 0;
+  }
+ }
+ return -28;
+}
+
+/* Insert a new name into an existing directory record's slack, or append a
+ * fresh directory block. Existing record lengths are preserved exactly so
+ * ext2 readers can continue walking the directory after the insertion. */
+static int dir_insert(dnl_ext2_fs_t*f,dnl_ext2_inode_t*dir,uint32_t dir_ino,
+                      const char*name,uint32_t child,uint8_t type){
+ size_t nl=0;while(name[nl]){if(++nl>DNL_EXT2_NAME_MAX)return -36;}
+ if(!nl||dir_find(f,dir,name,&child)==0)return -17;
+ uint32_t need=(uint32_t)((8u+nl+3u)&~3u);
+ uint32_t blocks=(dir->size+f->block_size-1u)/f->block_size;
+ for(uint32_t i=0;i<blocks;i++){
+  uint32_t phys;if(map_block(f,dir,i,&phys)!=0||read_block(f,phys,dir_io)!=0)return -5;
+  uint32_t pos=0;
+  while(pos+8u<=f->block_size){
+   uint8_t*p=dir_io+pos;uint16_t rec=rd16(p+4);
+   uint8_t nlen=(f->feature_incompat&EXT2_FEATURE_INCOMPAT_FILETYPE)?p[6]:(uint8_t)rd16(p+6);
+   if(rec<8u||(rec&3u)||pos+rec>f->block_size||nlen>rec-8u)return -5;
+   uint32_t used=(uint32_t)((8u+nlen+3u)&~3u);
+   if(rd32(p)==0u&&rec>=need){
+    wr32(p,child);wr16(p+4,rec);
+    if(f->feature_incompat&EXT2_FEATURE_INCOMPAT_FILETYPE){p[6]=(uint8_t)nl;p[7]=type;}
+    else wr16(p+6,(uint16_t)nl);
+    for(size_t k=0;k<nl;k++)p[8+k]=(uint8_t)name[k];
+    return write_bytes(f,(uint64_t)phys*f->block_size,dir_io,f->block_size);
+   }
+   if(rd32(p)!=0u&&rec>=used+need){
+    wr16(p+4,(uint16_t)used);
+    uint8_t*q=p+used;zero(q,rec-used);wr32(q,child);wr16(q+4,(uint16_t)(rec-used));
+    if(f->feature_incompat&EXT2_FEATURE_INCOMPAT_FILETYPE){q[6]=(uint8_t)nl;q[7]=type;}
+    else wr16(q+6,(uint16_t)nl);
+    for(size_t k=0;k<nl;k++)q[8+k]=(uint8_t)name[k];
+    return write_bytes(f,(uint64_t)phys*f->block_size,dir_io,f->block_size);
+   }
+   pos+=rec;
+  }
+ }
+ /* Directory blocks are appended only at a block boundary. */
+ if(dir->size%f->block_size)return -5;
+ uint32_t phys;int r=map_block_alloc(f,dir,dir_ino,blocks,&phys);if(r)return r;
+ zero(dir_io,f->block_size);wr32(dir_io,child);wr16(dir_io+4,(uint16_t)f->block_size);
+ if(f->feature_incompat&EXT2_FEATURE_INCOMPAT_FILETYPE){dir_io[6]=(uint8_t)nl;dir_io[7]=type;}
+ else wr16(dir_io+6,(uint16_t)nl);
+ for(size_t k=0;k<nl;k++)dir_io[8+k]=(uint8_t)name[k];
+ if(write_bytes(f,(uint64_t)phys*f->block_size,dir_io,f->block_size)!=0)return -5;
+ dir->size+=f->block_size;return inode_store(f,dir_ino,dir);
+}
+
+/* Create an empty regular file in an existing directory. Inode and directory
+ * metadata are written before success is reported; callers flush the device
+ * after the operation. */
+int dnl_ext2_create(dnl_ext2_fs_t*f,const char*path,uint16_t mode,
+                    uint32_t uid,uint32_t gid,uint32_t*out_ino){
+ if(!dnl_ext2_writable(f)||!path||!out_ino)return -30;
+ size_t len=0;while(path[len]){if(++len>255u)return -36;}
+ if(!len)return -22;
+ char parent_path_buf[256],name[256];size_t split=len;
+ while(split&&path[split-1]!='/')split--;
+ size_t nl=len-split;if(!nl||nl>DNL_EXT2_NAME_MAX)return -22;
+ for(size_t i=0;i<nl;i++)name[i]=path[split+i];name[nl]=0;
+ if(split==0){parent_path_buf[0]='/';parent_path_buf[1]=0;}
+ else if(split==1){parent_path_buf[0]='/';parent_path_buf[1]=0;}
+ else{for(size_t i=0;i<split-1;i++)parent_path_buf[i]=path[i];parent_path_buf[split-1]=0;}
+ dnl_ext2_inode_t parent;uint32_t parent_ino;
+ if(dnl_ext2_lookup(f,parent_path_buf,&parent,&parent_ino)!=0||
+    (parent.mode&EXT2_S_IFMT)!=EXT2_S_IFDIR)return -20;
+ uint32_t existing;if(dir_find(f,&parent,name,&existing)==0)return -17;
+ uint32_t ino;int r=alloc_inode(f,&ino);if(r)return r;
+ dnl_ext2_inode_t in;zero(&in,sizeof(in));in.mode=(uint16_t)(0x8000u|(mode&07777u));
+ in.uid=uid;in.gid=gid;in.links=1;
+ if(inode_store(f,ino,&in)!=0)return -5;
+ r=dir_insert(f,&parent,parent_ino,name,ino,1u);if(r)return r;
+ if(dnl_block_flush(f->device)!=0)return -5;
+ *out_ino=ino;return 0;
+}
+
 int dnl_ext2_lookup(dnl_ext2_fs_t*f,const char*path,dnl_ext2_inode_t*out,uint32_t*number){
  if(!f||!f->mounted||!path||!out)return -1;uint32_t ino=2;dnl_ext2_inode_t cur;if(inode_read(f,ino,&cur)!=0)return -1;
  const char*s=path;while(*s=='/')s++;while(*s){char part[256];size_t n=0;while(s[n]&&s[n]!='/'){if(n>=255)return -1;part[n]=s[n];n++;}part[n]=0;s+=n;while(*s=='/')s++;if(!n)break;if(n==1&&part[0]=='.')continue;if(n==2&&part[0]=='.'&&part[1]=='.'){uint32_t parent;if(dir_find(f,&cur,"..",&parent)!=0||inode_read(f,parent,&cur)!=0)return -1;ino=parent;continue;}uint32_t child;if(dir_find(f,&cur,part,&child)!=0||inode_read(f,child,&cur)!=0)return -1;ino=child;}
