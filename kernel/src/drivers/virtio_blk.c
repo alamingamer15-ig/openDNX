@@ -96,6 +96,8 @@ static void fail_device(void) {
     if (io_base) outb(io_base + 18u, 0u);
     online = 0;
 }
+/* Legacy VirtIO uses a single-request queue here. The lock protects the
+ * shared descriptors/header/status and prevents two callers reusing them. */
 static int submit(uint32_t type, uint64_t sector, void *buffer,
                   uint32_t bytes, int device_writes) {
     if (!online || (bytes && !buffer) || (bytes & 511u)) return -1;
@@ -111,6 +113,8 @@ static int submit(uint32_t type, uint64_t sector, void *buffer,
     request_header.reserved = 0;
     request_header.sector = sector;
     request_status = 0xffu;
+    /* Device reads the request header first, then optional payload, and
+     * always writes the final status byte. Descriptor 0 starts the chain. */
     desc[0].address = header_dma;
     desc[0].length = sizeof(request_header);
     desc[0].flags = VIRTIO_DESC_NEXT;
@@ -126,12 +130,16 @@ static int submit(uint32_t type, uint64_t sector, void *buffer,
     desc[2].length = 1u;
     desc[2].flags = VIRTIO_DESC_WRITE;
     desc[2].next = 0u;
+    /* Publish descriptor 0 only after every descriptor is initialized.
+     * The memory barrier prevents the device seeing a half-built request. */
     avail->ring[avail->index % queue_size] = 0u;
     io_barrier();
     ++avail->index;
     io_barrier();
     outw(io_base + 16u, 0u);
     uint32_t spins = VIRTIO_TIMEOUT;
+    /* Completion is signalled by the device advancing the used-ring index.
+     * A bounded poll prevents a broken device from hanging the kernel forever. */
     while (used->index == last_used && spins) --spins;
     int result = -1;
     if (spins) {
@@ -190,6 +198,8 @@ int dnl_virtio_blk_init(void) {
     if (wait_status(0xffu, 0u) != 0) return -1;
     outb(io_base + 18u, VIRTIO_STATUS_ACK);
     outb(io_base + 18u, VIRTIO_STATUS_ACK | VIRTIO_STATUS_DRIVER);
+    /* Negotiate only FLUSH, the optional feature this driver implements;
+     * unsupported host features must never be advertised by the guest. */
     uint32_t host_features = inl(io_base + 0u);\n    flush_supported = (host_features & VIRTIO_BLK_F_FLUSH) != 0;\n    outl(io_base + 4u, flush_supported ? VIRTIO_BLK_F_FLUSH : 0u);
     io_barrier();
     outw(io_base + 14u, 0u);
@@ -198,6 +208,8 @@ int dnl_virtio_blk_init(void) {
         fail_device();
         return -1;
     }
+    /* Legacy queue PFN addresses a page-aligned contiguous region. Keep the
+     * descriptor, available, and used areas on separate 4 KiB boundaries. */
     queue_memory = dnl_dma_alloc_coherent(12288u, 4096u,
                                            VIRTIO_DMA_MASK, &queue_dma);
     if (!queue_memory || (queue_dma >> 12) > 0xffffffffu) {
