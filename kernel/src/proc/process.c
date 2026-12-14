@@ -705,15 +705,17 @@ int64_t process_wait4(uint64_t parent_pid, int64_t selector, int *status) {
         return -3;
     }
     process_t *child = 0;
+    process_t *running_child = 0;
     for (uint32_t i = 1; i < PROCESS_MAX; ++i) {
         if (processes[i].state == PROCESS_FREE ||
             processes[i].parent_pid != parent_pid)
             continue;
-        if (selector == -1 || processes[i].pid == (uint64_t)selector) {
-            child = &processes[i];
-            break;
-        }
+        if (selector != -1 && processes[i].pid != (uint64_t)selector)
+            continue;
+        if (processes[i].state == PROCESS_EXITED) { child = &processes[i]; break; }
+        if (!running_child) running_child = &processes[i];
     }
+    if (!child) child = running_child;
     if (!child) { irq_restore(flags); return -10; }
     if (child->state == PROCESS_RUNNING || child->state == PROCESS_REAPING) {
         irq_restore(flags);
