@@ -953,7 +953,7 @@ static void process_self_test(void) {
                 kernel_test_halt("ext2: grown file contents mismatch");
         if (dnl_vfs_close(1, (int)disk_fd) != 0)
             kernel_test_halt("ext2: growth test close failed");
-        serial_write("[ext2] VFS allocated file growth + chmod smoke test passed\\n");
+        serial_write("[ext2] VFS allocated file growth + chmod smoke test passed\n");
     }
     if (dnl_vfs_self_test() != 0)
         kernel_test_halt("VFS: RAM filesystem self-test failed");
