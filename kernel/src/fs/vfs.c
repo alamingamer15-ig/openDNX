@@ -145,7 +145,6 @@ int64_t dnl_vfs_read(uint64_t pid,int fd,void *buf,size_t count){
    if(scheduler_sleep_ticks(1u)!=0)scheduler_yield();continue;
   }
   if(of->kind==2){int64_t got=dnl_ext2_read(disk_fs,&of->ext2_inode,of->offset,buf,count);if(got>0)of->offset+=(uint64_t)got;unlock_fs(f);return got;}
-  if(of->kind==2){unlock_fs(f);return -30;}
   node_t *n=node(of->node);if(!n||n->type==NODE_DIR){unlock_fs(f);return -21;}
   if(of->offset>=n->size){unlock_fs(f);return 0;}
   size_t len=count;if(len>n->size-of->offset)len=(size_t)(n->size-of->offset);
@@ -166,6 +165,7 @@ int64_t dnl_vfs_write(uint64_t pid,int fd,const void *buf,size_t count){
    int nonblock=(of->flags&DNL_VFS_O_NONBLOCK)!=0;unlock_fs(f);if(nonblock)return -11;
    if(scheduler_sleep_ticks(1u)!=0)scheduler_yield();continue;
   }
+  if(of->kind==2){unlock_fs(f);return -30;}
   node_t *n=node(of->node);if(!n||n->type==NODE_DIR){unlock_fs(f);return -21;}
   if(of->flags&DNL_VFS_O_APPEND)of->offset=n->size;
   if(of->offset>=DATA_MAX){unlock_fs(f);return -28;}
