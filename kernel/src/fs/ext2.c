@@ -63,7 +63,7 @@ static int inode_read(dnl_ext2_fs_t*f,uint32_t ino,dnl_ext2_inode_t*out){
  uint8_t gd[32];if(read_bytes(f,gd_off,gd,sizeof(gd))!=0)return -1;
  uint32_t table=rd32(gd+8);uint64_t off=(uint64_t)table*f->block_size+(uint64_t)index*f->inode_size;
  if(f->inode_size>sizeof(inode_io)||read_bytes(f,off,inode_io,f->inode_size)!=0)return -1;
- const uint8_t*p=inode_io;out->mode=rd16(p);out->uid=rd16(p+2);out->size=rd32(p+4);out->atime=rd32(p+8);out->ctime=rd32(p+12);out->mtime=rd32(p+16);out->dtime=rd32(p+20);out->gid=rd16(p+24);out->links=rd16(p+26);out->blocks=rd32(p+28);out->flags=rd32(p+32);
+ const uint8_t*p=inode_io;out->mode=rd16(p);out->uid=rd16(p+2);if(f->inode_size>=128u)out->uid|=(uint32_t)rd16(p+120)<<16;out->size=rd32(p+4);out->atime=rd32(p+8);out->ctime=rd32(p+12);out->mtime=rd32(p+16);out->dtime=rd32(p+20);out->gid=rd16(p+24);if(f->inode_size>=128u)out->gid|=(uint32_t)rd16(p+122)<<16;out->links=rd16(p+26);out->blocks=rd32(p+28);out->flags=rd32(p+32);
  for(unsigned i=0;i<15;i++)out->block[i]=rd32(p+40+i*4u);
  out->generation=rd32(p+100);out->file_acl=rd32(p+104);out->dir_acl=rd32(p+108);out->faddr=rd32(p+112);if((out->mode&EXT2_S_IFMT)==EXT2_S_IFMT)return -1;return 0;
 }
@@ -73,13 +73,14 @@ static int inode_store(dnl_ext2_fs_t*f,uint32_t ino,const dnl_ext2_inode_t*in){
  uint64_t off;int r=inode_location(f,ino,&off);if(r)return r;
  uint8_t raw[4];
  wr16(raw,in->mode);if((r=write_bytes(f,off,raw,2))!=0)return r;
- wr16(raw,in->uid);if((r=write_bytes(f,off+2,raw,2))!=0)return r;
+ wr16(raw,(uint16_t)in->uid);if((r=write_bytes(f,off+2,raw,2))!=0)return r;
  wr32(raw,in->size);if((r=write_bytes(f,off+4,raw,4))!=0)return r;
  wr32(raw,in->atime);if((r=write_bytes(f,off+8,raw,4))!=0)return r;
  wr32(raw,in->ctime);if((r=write_bytes(f,off+12,raw,4))!=0)return r;
  wr32(raw,in->mtime);if((r=write_bytes(f,off+16,raw,4))!=0)return r;
  wr32(raw,in->dtime);if((r=write_bytes(f,off+20,raw,4))!=0)return r;
  wr16(raw,(uint16_t)in->gid);if((r=write_bytes(f,off+24,raw,2))!=0)return r;
+ if(f->inode_size>=128u){wr16(raw,(uint16_t)(in->uid>>16));if((r=write_bytes(f,off+120,raw,2))!=0)return r;wr16(raw,(uint16_t)(in->gid>>16));if((r=write_bytes(f,off+122,raw,2))!=0)return r;}
  wr16(raw,(uint16_t)in->links);if((r=write_bytes(f,off+26,raw,2))!=0)return r;
  wr32(raw,in->blocks);if((r=write_bytes(f,off+28,raw,4))!=0)return r;
  wr32(raw,in->flags);if((r=write_bytes(f,off+32,raw,4))!=0)return r;
