@@ -844,8 +844,23 @@ static void process_self_test(void) {
     process_test_terminated = 0;
     if (process_init() != 0)
         kernel_test_halt("Process: initialization failed");
-    if (root_ext2.mounted && dnl_vfs_mount_ext2(&root_ext2) == 0)
+    if (root_ext2.mounted && dnl_vfs_mount_ext2(&root_ext2) == 0) {
         serial_write("VFS: ext2 read-only files mounted for persistent file access\n");
+        static const char expected_disk_text[] = "openDNX ext2 VFS test\n";
+        char disk_text[sizeof(expected_disk_text)] = {0};
+        int64_t disk_fd = dnl_vfs_open(1, "/readme.txt", DNL_VFS_O_RDONLY, 0);
+        if (disk_fd < 3 ||
+            dnl_vfs_read(1, (int)disk_fd, disk_text,
+                         sizeof(expected_disk_text) - 1u) !=
+                (int64_t)(sizeof(expected_disk_text) - 1u))
+            kernel_test_halt("ext2: VFS persistent file read failed");
+        for (size_t i = 0; i < sizeof(expected_disk_text); ++i)
+            if (disk_text[i] != expected_disk_text[i])
+                kernel_test_halt("ext2: persistent file contents mismatch");
+        if (dnl_vfs_close(1, (int)disk_fd) != 0)
+            kernel_test_halt("ext2: VFS file close failed");
+        serial_write("[ext2] read-only VFS file test passed\n");
+    }
     if (dnl_vfs_self_test() != 0)
         kernel_test_halt("VFS: RAM filesystem self-test failed");
     serial_write("VFS: RAM filesystem create/read/write/seek/stat/directory/unlink tests passed\n");
