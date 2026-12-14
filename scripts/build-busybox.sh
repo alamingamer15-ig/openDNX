@@ -46,7 +46,8 @@ set_config CONFIG_HUSH_JOB n
 set_config CONFIG_HUSH_SAVEHISTORY n
 set_config CONFIG_FEATURE_EDITING n
 set_config CONFIG_FEATURE_SH_STANDALONE y
-set_config CONFIG_EXTRA_LDFLAGS '"-Wl,-Ttext-segment=0x100000000"'
+set_config CONFIG_EXTRA_CFLAGS '"-fno-pie"'
+set_config CONFIG_EXTRA_LDFLAGS '"-no-pie -static -Wl,-Ttext-segment=0x100000000"'
 
 make oldconfig </dev/null >/dev/null
 make -j"$(nproc)" CC=musl-gcc
