@@ -1062,21 +1062,30 @@ static void process_self_test(void) {
             kernel_test_halt("ext2: mkdir/rmdir directory mutation failed");
         /* Verify ext2 ownership is persisted and enforced, not just cached
          * in a VFS file description. */
-        if (dnl_vfs_mkdir(1, "/vfs-owner-dir", 0777u) != 0 ||
-            dnl_vfs_process_set_credentials(1, 1000u, 1000u) != 0)
-            kernel_test_halt("ext2: ownership test setup failed");
+        if (dnl_vfs_mkdir(1, "/vfs-owner-dir", 0777u) != 0)
+            kernel_test_halt("ext2: owner test mkdir failed");
+        if (dnl_vfs_process_set_credentials(1, 1000u, 1000u) != 0)
+            kernel_test_halt("ext2: owner test credential switch failed");
         int64_t owned_fd = dnl_vfs_open(1, "/vfs-owner-dir/owned.txt",
             DNL_VFS_O_CREAT | DNL_VFS_O_EXCL | DNL_VFS_O_RDWR, 0600u);
-        if (owned_fd < 3 ||
-            dnl_vfs_fstat(1, (int)owned_fd, &disk_status) != 0 ||
+        if (owned_fd < 3) {
+            serial_write("ext2: owner test open returned ");
+            serial_u64((uint64_t)(-owned_fd)); serial_write("\\n");
+            kernel_test_halt("ext2: owner test file creation failed");
+        }
+        if (dnl_vfs_fstat(1, (int)owned_fd, &disk_status) != 0 ||
             disk_status.st_uid != 1000u ||
-            (disk_status.st_mode & 07777u) != 0600u ||
-            dnl_vfs_fchmod(1, (int)owned_fd, 0640u) != 0 ||
-            dnl_vfs_process_set_credentials(1, 1001u, 1001u) != 0 ||
-            dnl_vfs_fchmod(1, (int)owned_fd, 0600u) != -1 ||
-            dnl_vfs_open(1, "/vfs-owner-dir/owned.txt",
+            (disk_status.st_mode & 07777u) != 0600u)
+            kernel_test_halt("ext2: owner test stat metadata failed");
+        if (dnl_vfs_fchmod(1, (int)owned_fd, 0640u) != 0)
+            kernel_test_halt("ext2: owner test chmod by owner failed");
+        if (dnl_vfs_process_set_credentials(1, 1001u, 1001u) != 0)
+            kernel_test_halt("ext2: owner test second credential switch failed");
+        if (dnl_vfs_fchmod(1, (int)owned_fd, 0600u) != -1)
+            kernel_test_halt("ext2: non-owner chmod was not denied");
+        if (dnl_vfs_open(1, "/vfs-owner-dir/owned.txt",
                          DNL_VFS_O_RDONLY, 0u) != -13)
-            kernel_test_halt("ext2: owner/group chmod enforcement failed");
+            kernel_test_halt("ext2: non-owner read was not denied");
         if (dnl_vfs_process_set_credentials(1, 1000u, 1000u) != 0 ||
             dnl_vfs_close(1, (int)owned_fd) != 0 ||
             dnl_vfs_unlink(1, "/vfs-owner-dir/owned.txt") != 0 ||
