@@ -7,6 +7,7 @@
 typedef struct {
  dnl_block_device_t *device;
  uint32_t block_size,inodes_per_group,blocks_per_group,inode_size,groups_count;
+ uint32_t blocks_count,inodes_count;
  uint32_t first_data_block,feature_compat,feature_incompat,feature_ro_compat;
  uint32_t mounted;
 } dnl_ext2_fs_t;
@@ -21,5 +22,5 @@ int dnl_ext2_lookup(dnl_ext2_fs_t *fs,const char *path,dnl_ext2_inode_t *inode,u
 int64_t dnl_ext2_read(dnl_ext2_fs_t *fs,const dnl_ext2_inode_t *inode,uint64_t offset,void *buffer,size_t count);
 int dnl_ext2_writable(dnl_ext2_fs_t *fs);
 int dnl_ext2_chmod(dnl_ext2_fs_t *fs,uint32_t inode_number,uint16_t mode);
-int64_t dnl_ext2_write(dnl_ext2_fs_t *fs,const dnl_ext2_inode_t *inode,uint32_t inode_number,uint64_t offset,const void *buffer,size_t count);
+int64_t dnl_ext2_write(dnl_ext2_fs_t *fs,dnl_ext2_inode_t *inode,uint32_t inode_number,uint64_t offset,const void *buffer,size_t count);
 #endif
