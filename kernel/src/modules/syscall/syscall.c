@@ -26,6 +26,111 @@ static int64_t linux_sys_read(uint64_t fd,uint64_t user,uint64_t count){if(!coun
 static int64_t linux_sys_open(uint64_t up,uint32_t flags,uint32_t mode){dnl_address_space_t *s=process_get_address_space(process_current_pid());char path[256];int r=copy_user_path(s,up,path,sizeof(path));return r?r:dnl_vfs_open(process_current_pid(),path,flags,mode);}
 static int64_t linux_sys_stat(uint64_t up,uint64_t us){dnl_address_space_t *s=process_get_address_space(process_current_pid());char path[256];dnl_linux_stat_t st;int r=copy_user_path(s,up,path,sizeof(path));if(r)return r;r=dnl_vfs_stat(process_current_pid(),path,&st);if(r)return r;return copy_to_user(s,us,&st,sizeof(st))? -14:0;}
 
+
+#define LINUX_PROT_READ  0x1u
+#define LINUX_PROT_WRITE 0x2u
+#define LINUX_PROT_EXEC  0x4u
+#define LINUX_MAP_SHARED 0x01u
+#define LINUX_MAP_PRIVATE 0x02u
+#define LINUX_MAP_FIXED 0x10u
+#define LINUX_MAP_ANONYMOUS 0x20u
+
+static uint64_t page_align_up(uint64_t value) {
+    return (value + DNL_PAGE_SIZE - 1u) & ~(DNL_PAGE_SIZE - 1u);
+}
+
+static int64_t linux_sys_mmap(uint64_t hint, uint64_t length,
+                              uint64_t prot, uint64_t flags,
+                              int64_t fd, uint64_t offset) {
+    const uint64_t allowed = LINUX_MAP_PRIVATE | LINUX_MAP_ANONYMOUS |
+                             LINUX_MAP_FIXED;
+    if (!length || length > DNL_USER_VIRTUAL_LIMIT - DNL_USER_VIRTUAL_BASE ||
+        length > UINT64_MAX - (DNL_PAGE_SIZE - 1u) ||
+        (prot & ~(LINUX_PROT_READ | LINUX_PROT_WRITE | LINUX_PROT_EXEC)) ||
+        ((prot & (LINUX_PROT_WRITE | LINUX_PROT_EXEC)) ==
+         (LINUX_PROT_WRITE | LINUX_PROT_EXEC)) ||
+        (flags & ~allowed) ||
+        (flags & (LINUX_MAP_PRIVATE | LINUX_MAP_SHARED)) != LINUX_MAP_PRIVATE ||
+        !(flags & LINUX_MAP_ANONYMOUS) || fd != -1 || offset != 0)
+        return -22;
+    const uint64_t size = page_align_up(length);
+    dnl_address_space_t *space =
+        process_get_address_space(process_current_pid());
+    if (!space) return -14;
+    uint64_t region_flags = DNL_VM_USER | DNL_VM_DEMAND_ZERO;
+    if (prot & LINUX_PROT_WRITE) region_flags |= DNL_VM_WRITABLE;
+    if (prot & LINUX_PROT_EXEC) region_flags |= DNL_VM_EXECUTABLE;
+
+    uint64_t address = hint & ~(DNL_PAGE_SIZE - 1u);
+    const uint64_t ceiling =
+        DNL_USER_VIRTUAL_LIMIT - 0x10000ull - 4u * DNL_PAGE_SIZE;
+    if (flags & LINUX_MAP_FIXED) {
+        if (hint != address || address < DNL_USER_VIRTUAL_BASE ||
+            size > ceiling - address)
+            return -22;
+        for (uint32_t i = 0; i < space->region_count; ++i)
+            if (address < space->regions[i].end &&
+                address + size > space->regions[i].start)
+                return -22;
+    } else {
+        if (address < DNL_USER_VIRTUAL_BASE || address > ceiling ||
+            size > ceiling - address)
+            address = DNL_USER_VIRTUAL_BASE;
+        for (;;) {
+            int moved = 0;
+            if (size > ceiling - address) return -12;
+            for (uint32_t i = 0; i < space->region_count; ++i) {
+                const dnl_vm_region_t *r = &space->regions[i];
+                if (address < r->end && address + size > r->start) {
+                    address = page_align_up(r->end);
+                    moved = 1;
+                    break;
+                }
+            }
+            if (!moved) break;
+        }
+    }
+    if (vmm_address_space_add_region(space, address, size, region_flags) != 0)
+        return -12;
+    return (int64_t)address;
+}
+
+static int64_t linux_sys_munmap(uint64_t address, uint64_t length) {
+    if (!length || (address & (DNL_PAGE_SIZE - 1u)) ||
+        length > UINT64_MAX - (DNL_PAGE_SIZE - 1u))
+        return -22;
+    const uint64_t size = page_align_up(length);
+    if (address < DNL_USER_VIRTUAL_BASE ||
+        size > DNL_USER_VIRTUAL_LIMIT - address)
+        return -22;
+    dnl_address_space_t *space =
+        process_get_address_space(process_current_pid());
+    if (!space) return -14;
+    return vmm_address_space_remove_region(space, address, size) == 0 ? 0 : -22;
+}
+
+static int64_t linux_sys_mprotect(uint64_t address, uint64_t length,
+                                  uint64_t prot) {
+    if (!length || (address & (DNL_PAGE_SIZE - 1u)) ||
+        length > UINT64_MAX - (DNL_PAGE_SIZE - 1u) ||
+        (prot & ~(LINUX_PROT_READ | LINUX_PROT_WRITE | LINUX_PROT_EXEC)) ||
+        ((prot & (LINUX_PROT_WRITE | LINUX_PROT_EXEC)) ==
+         (LINUX_PROT_WRITE | LINUX_PROT_EXEC)) || prot == 0)
+        return -22;
+    const uint64_t size = page_align_up(length);
+    if (address < DNL_USER_VIRTUAL_BASE ||
+        size > DNL_USER_VIRTUAL_LIMIT - address)
+        return -12;
+    uint64_t flags = 0;
+    if (prot & LINUX_PROT_WRITE) flags |= DNL_VM_WRITABLE;
+    if (prot & LINUX_PROT_EXEC) flags |= DNL_VM_EXECUTABLE;
+    dnl_address_space_t *space =
+        process_get_address_space(process_current_pid());
+    if (!space) return -14;
+    return vmm_address_space_protect_region(space, address, size, flags) == 0
+        ? 0 : -12;
+}
+
 #define LINUX_AT_FDCWD (-100)
 static int64_t linux_sys_chmod(uint64_t user_path,uint32_t mode){
  dnl_address_space_t *space=process_get_address_space(process_current_pid());char path[256];
@@ -321,6 +426,15 @@ int64_t dnl_x86_64_syscall_dispatch(
                                       (uint32_t)frame->rdx);
     case DNL_LINUX_X86_64_NR_READ:
         return linux_sys_read(frame->rdi, frame->rsi, frame->rdx);
+    case DNL_LINUX_X86_64_NR_MMAP:
+        return linux_sys_mmap(frame->rdi, frame->rsi, frame->rdx,
+                              frame->r10, (int64_t)frame->r8, frame->r9);
+    case DNL_LINUX_X86_64_NR_MUNMAP:
+        return linux_sys_munmap(frame->rdi, frame->rsi);
+    case DNL_LINUX_X86_64_NR_MPROTECT:
+        return linux_sys_mprotect(frame->rdi, frame->rsi, frame->rdx);
+    case DNL_LINUX_X86_64_NR_BRK:
+        return (int64_t)process_brk(frame->rdi);
     case DNL_LINUX_X86_64_NR_OPEN:
         return linux_sys_open(frame->rdi,(uint32_t)frame->rsi,(uint32_t)frame->rdx);
     case DNL_LINUX_X86_64_NR_CLOSE:
