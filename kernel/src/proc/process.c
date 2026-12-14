@@ -25,6 +25,8 @@ typedef struct {
     uint64_t task_id;
     uint64_t entry;
     uint64_t user_stack_top;
+    uint64_t heap_base;
+    uint64_t brk_current;
     int exit_status;
     uint8_t resources_pending;
     process_state_t state;
@@ -76,6 +78,8 @@ static void clear_process(process_t *process) {
     process->task_id = 0;
     process->entry = 0;
     process->user_stack_top = 0;
+    process->heap_base = 0;
+    process->brk_current = 0;
     process->exit_status = 0;
     process->resources_pending = 0;
     process->state = PROCESS_FREE;
@@ -177,6 +181,8 @@ int process_create_user(uint64_t parent_pid, const uint8_t *image,
     process->state = PROCESS_RUNNING;
     process->entry = DNL_USER_VIRTUAL_BASE;
     process->user_stack_top = DNL_USER_VIRTUAL_BASE + 3u * DNL_PAGE_SIZE;
+    process->heap_base = DNL_USER_VIRTUAL_BASE + 3u * DNL_PAGE_SIZE;
+    process->brk_current = process->heap_base;
 
     const uint64_t code_page = pmm_alloc_page();
     if (!code_page) {
@@ -396,6 +402,26 @@ int process_create_user_elf(uint64_t parent_pid, const uint8_t *image,
         }
     }
 
+    uint64_t image_end = DNL_USER_VIRTUAL_BASE;
+    for (uint32_t i = 0; i < segment_count; ++i) {
+        const uint64_t end = segments[i].virtual_address + segments[i].memory_size;
+        if (end > image_end) image_end = end;
+    }
+    if (image_end > UINT64_MAX - (DNL_PAGE_SIZE - 1u)) {
+        vmm_address_space_destroy(&process->address_space);
+        clear_process(process);
+        irq_restore(irq_flags);
+        return -1;
+    }
+    process->heap_base = (image_end + DNL_PAGE_SIZE - 1u) & ~(DNL_PAGE_SIZE - 1u);
+    process->brk_current = process->heap_base;
+    if (process->heap_base >= DNL_USER_VIRTUAL_LIMIT - 0x10000ull - 4u * DNL_PAGE_SIZE) {
+        vmm_address_space_destroy(&process->address_space);
+        clear_process(process);
+        irq_restore(irq_flags);
+        return -1;
+    }
+
     /* Four writable, non-executable stack pages with a 64 KiB unmapped gap. */
     const uint64_t stack_top = DNL_USER_VIRTUAL_LIMIT - 0x10000ull;
     const uint64_t stack_bottom = stack_top - 4u * DNL_PAGE_SIZE;
@@ -585,6 +611,48 @@ int process_wait(uint64_t parent_pid, uint64_t child_pid, int *exit_status) {
     }
     *exit_status = result_status;
     return 0;
+}
+
+
+uint64_t process_brk(uint64_t requested) {
+    const uint64_t pid = process_current_pid();
+    const uint64_t irq_flags = irq_save();
+    process_t *process = find_process(pid);
+    if (!process || process->state != PROCESS_RUNNING || !process->heap_base) {
+        irq_restore(irq_flags);
+        return 0;
+    }
+    const uint64_t current = process->brk_current;
+    if (!requested) {
+        irq_restore(irq_flags);
+        return current;
+    }
+    const uint64_t heap_limit =
+        DNL_USER_VIRTUAL_LIMIT - 0x10000ull - 4u * DNL_PAGE_SIZE;
+    if (requested < process->heap_base || requested > heap_limit) {
+        irq_restore(irq_flags);
+        return current;
+    }
+    if (requested > UINT64_MAX - (DNL_PAGE_SIZE - 1u)) {
+        irq_restore(irq_flags);
+        return current;
+    }
+    const uint64_t old_end =
+        (current + DNL_PAGE_SIZE - 1u) & ~(DNL_PAGE_SIZE - 1u);
+    const uint64_t new_end =
+        (requested + DNL_PAGE_SIZE - 1u) & ~(DNL_PAGE_SIZE - 1u);
+    const uint64_t old_length = old_end - process->heap_base;
+    const uint64_t new_length = new_end - process->heap_base;
+    if (old_length != new_length &&
+        vmm_address_space_resize_region(&process->address_space,
+            process->heap_base, old_length, new_length,
+            DNL_VM_USER | DNL_VM_WRITABLE | DNL_VM_DEMAND_ZERO) != 0) {
+        irq_restore(irq_flags);
+        return current;
+    }
+    process->brk_current = requested;
+    irq_restore(irq_flags);
+    return requested;
 }
 
 int process_read_u32(uint64_t pid, uint64_t user_address, uint32_t *value) {
