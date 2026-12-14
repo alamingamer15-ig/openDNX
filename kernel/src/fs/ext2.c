@@ -2,6 +2,8 @@
 #include <stdint.h>
 
 #define EXT2_SUPER_MAGIC 0xef53u
+#define EXT2_FEATURE_COMPAT_HAS_JOURNAL 0x4u
+#define EXT2_FEATURE_RO_COMPAT_SUPPORTED 0x7u
 #define EXT2_FEATURE_INCOMPAT_FILETYPE 0x2u
 #define EXT2_FEATURE_INCOMPAT_RECOVER 0x4u
 #define EXT2_FEATURE_INCOMPAT_JOURNAL_DEV 0x8u
@@ -50,9 +52,9 @@ int dnl_ext2_mount(dnl_ext2_fs_t*f,dnl_block_device_t*d){
  uint32_t log=rd32(sb+24);if(log>2)return -1;
  uint32_t block_size=1024u<<log;uint32_t incompat=rd32(sb+96);
  if(incompat&~EXT2_FEATURE_INCOMPAT_FILETYPE)return -1;
- if(rd32(sb+100)&0x00000004u)return -1; /* reject journaled ext3 */
+ uint32_t compat=rd32(sb+92),ro_compat=rd32(sb+100);\n if((compat&EXT2_FEATURE_COMPAT_HAS_JOURNAL)||(ro_compat&~EXT2_FEATURE_RO_COMPAT_SUPPORTED))return -1;
  f->device=d;f->block_size=block_size;f->inodes_per_group=rd32(sb+40);f->blocks_per_group=rd32(sb+32);f->inode_size=rd16(sb+88);if(!f->inode_size)f->inode_size=128;
- f->first_data_block=rd32(sb+20);f->feature_compat=rd32(sb+92);f->feature_incompat=incompat;f->feature_ro_compat=rd32(sb+100);
+ f->first_data_block=rd32(sb+20);f->feature_compat=compat;f->feature_incompat=incompat;f->feature_ro_compat=ro_compat;
  uint32_t blocks=rd32(sb+4),groups=(blocks-f->first_data_block+f->blocks_per_group-1u)/f->blocks_per_group;
  f->groups_count=groups;f->mounted=(f->inodes_per_group&&f->blocks_per_group&&groups&&f->inode_size>=128&&f->inode_size<=block_size)?1u:0u;return f->mounted?0:-1;
 }
