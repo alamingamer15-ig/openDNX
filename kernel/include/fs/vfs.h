@@ -23,14 +23,17 @@ typedef struct {
  int64_t st_ctime; uint64_t st_ctime_nsec;
  int64_t __reserved[3];
 } dnl_linux_stat_t;
-/* Initialize the in-memory namespace and descriptor tables. */\nint dnl_vfs_init(void);
-/* Attach an already-mounted ext2 volume at the VFS root lookup path. */\nint dnl_vfs_mount_ext2(dnl_ext2_fs_t *filesystem);
+/* Initialize the in-memory namespace and descriptor tables. */
+int dnl_vfs_init(void);
+/* Attach an already-mounted ext2 volume at the VFS root lookup path. */
+int dnl_vfs_mount_ext2(dnl_ext2_fs_t *filesystem);
 int dnl_vfs_process_init(uint64_t pid);
 void dnl_vfs_process_close_all(uint64_t pid);
 void dnl_vfs_close_on_exec(uint64_t pid);
 int dnl_vfs_self_test(void);
 int64_t dnl_vfs_open(uint64_t pid,const char *path,uint32_t flags,uint32_t mode);
-/* dirfd is a directory descriptor, or -100 (AT_FDCWD) for the process cwd. */\nint64_t dnl_vfs_openat(uint64_t pid,int dirfd,const char *path,uint32_t flags,uint32_t mode);
+/* dirfd is a directory descriptor, or -100 (AT_FDCWD) for the process cwd. */
+int64_t dnl_vfs_openat(uint64_t pid,int dirfd,const char *path,uint32_t flags,uint32_t mode);
 int dnl_vfs_pipe2(uint64_t pid,uint32_t flags,int descriptors[2]);
 int dnl_vfs_process_clone(uint64_t parent_pid,uint64_t child_pid);
 int dnl_vfs_close(uint64_t pid,int fd);
@@ -40,7 +43,8 @@ int64_t dnl_vfs_lseek(uint64_t pid,int fd,int64_t offset,int whence);
 int dnl_vfs_fstat(uint64_t pid,int fd,dnl_linux_stat_t *status);
 int dnl_vfs_stat(uint64_t pid,const char *path,dnl_linux_stat_t *status);
 int dnl_vfs_statat(uint64_t pid,int dirfd,const char *path,uint32_t flags,dnl_linux_stat_t *status);
-/* chmod family updates mode bits; credential-based authorization is pending. */\nint dnl_vfs_chmod(uint64_t pid,const char *path,uint32_t mode);
+/* chmod family updates mode bits; credential-based authorization is pending. */
+int dnl_vfs_chmod(uint64_t pid,const char *path,uint32_t mode);
 int dnl_vfs_fchmod(uint64_t pid,int fd,uint32_t mode);
 int dnl_vfs_fchmodat(uint64_t pid,int dirfd,const char *path,uint32_t mode,uint32_t flags);
 uint32_t dnl_vfs_umask(uint64_t pid,uint32_t mask);
