@@ -23,6 +23,6 @@ typedef struct {
 } dnl_x86_64_syscall_frame_t;
 
 int syscall_init_cpu(uint32_t logical_id);
-int64_t dnl_x86_64_syscall_dispatch(const dnl_x86_64_syscall_frame_t *frame);
+int64_t dnl_x86_64_syscall_dispatch(dnl_x86_64_syscall_frame_t *frame);
 
 #endif
