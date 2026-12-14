@@ -946,10 +946,10 @@ static void process_self_test(void) {
             dnl_vfs_stat(1, "/readme.txt", &disk_status) != 0 ||
             (disk_status.st_mode & 07777u) != original_mode)
             kernel_test_halt("ext2: persistent test cleanup failed");
-        /* Force the file past its first 1 KiB ext2 block. This verifies that
+        /* Force the file past its first 4 KiB ext2 block. This verifies that
          * allocation updates the bitmap, inode pointers, counters, and size,
          * rather than merely overwriting an existing data block. */
-        static char growth_payload[1300];
+        static char growth_payload[4300];
         for (size_t i = 0; i < sizeof(growth_payload); ++i)
             growth_payload[i] = (char)('A' + (i % 26u));
         disk_fd = dnl_vfs_open(1, "/readme.txt", DNL_VFS_O_RDWR, 0);
