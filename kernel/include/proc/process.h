@@ -5,6 +5,7 @@
 #include "exec/elf64.h"
 #include "kernel/object.h"
 #include "mm/vmm.h"
+#include "arch/x86_64/syscall.h"
 
 #ifdef __cplusplus
 extern "C" {
@@ -19,6 +20,8 @@ uint64_t process_current_pid(void);
 uint64_t process_current_tid(void);
 uint64_t process_get_parent_pid(uint64_t pid);
 uint64_t process_brk(uint64_t requested);
+int64_t process_fork(const dnl_x86_64_syscall_frame_t *frame);
+int64_t process_wait4(uint64_t parent_pid, int64_t selector, int *status);
 int process_create_user(uint64_t parent_pid, const uint8_t *image,
                         uint64_t image_size, uint8_t priority,
                         uint64_t *pid_out);
