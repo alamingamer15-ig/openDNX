@@ -1855,6 +1855,54 @@ static void memory_self_test(void) {
     serial_write("UACCESS: validated user-memory copies passed\n");
 }
 
+static void userspace_start_init(void) {
+    const uint64_t parent = DNL_PROCESS_KERNEL_PID;
+    int64_t fd = dnl_vfs_open(parent, "/sbin/init", DNL_VFS_O_RDONLY, 0);
+    if (fd < 3) {
+        serial_write("[init] /sbin/init not found; remaining in kernel test mode\n");
+        return;
+    }
+
+    dnl_linux_stat_t status;
+    if (dnl_vfs_fstat(parent, (int)fd, &status) != 0 ||
+        status.st_size <= 0 ||
+        (uint64_t)status.st_size > 16u * 1024u * 1024u ||
+        !(status.st_mode & 0111u)) {
+        (void)dnl_vfs_close(parent, (int)fd);
+        serial_write("[init] invalid /sbin/init executable metadata\n");
+        return;
+    }
+
+    const size_t image_size = (size_t)status.st_size;
+    uint8_t *image = (uint8_t *)kmalloc(image_size);
+    if (!image) {
+        (void)dnl_vfs_close(parent, (int)fd);
+        serial_write("[init] unable to allocate executable buffer\n");
+        return;
+    }
+
+    int64_t bytes = dnl_vfs_read(parent, (int)fd, image, image_size);
+    (void)dnl_vfs_close(parent, (int)fd);
+    if (bytes != (int64_t)image_size) {
+        (void)kfree(image);
+        serial_write("[init] unable to read /sbin/init completely\n");
+        return;
+    }
+
+    uint64_t pid = 0;
+    const int result = elf64_load_process(parent, image, image_size,
+        DNL_TASK_PRIORITY_NORMAL, &pid);
+    (void)kfree(image);
+    if (result != 0) {
+        serial_write("[init] ELF loader rejected /sbin/init\n");
+        return;
+    }
+
+    serial_write("[init] started /sbin/init as PID ");
+    serial_u64(pid);
+    serial_write("\n");
+}
+
 _Noreturn void kernel_main(const dnl_boot_info_t *info) {
     if (!info || info->structure_size < sizeof(dnl_boot_info_t) ||
         info->version != BOOT_INFO_VERSION ||
@@ -2043,6 +2091,7 @@ _Noreturn void kernel_main(const dnl_boot_info_t *info) {
     serial_write("Interrupt controllers: initialized\nStatus: READY\n");
     process_self_test();
     linux_workqueue_self_test();
-    __asm__ volatile("cli" ::: "memory");
+    userspace_start_init();
+    __asm__ volatile("sti" ::: "memory");
     for (;;) __asm__ volatile("hlt"); 
 }
