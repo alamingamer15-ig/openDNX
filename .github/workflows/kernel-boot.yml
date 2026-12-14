@@ -64,7 +64,7 @@ jobs:
             build/def-not-linux.iso
             build/disk-ext2.img
             build/qemu-serial-*.log
-            build/qemu-ext2-serial.log
+            build/qemu-ext2-serial-boot-*.log
           if-no-files-found: warn
           retention-days: 14
 
