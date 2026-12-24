@@ -148,6 +148,37 @@ int dnl_mtd_unregister(dnl_mtd_device_t *mtd) {
     return dnl_device_unregister(&mtd->device);
 }
 
+int dnl_mtd_snapshot(uint32_t index,char *name,size_t name_capacity,
+                    dnl_mtd_info_user_t *info) {
+    if (!name || !name_capacity || !info || index >= DNL_MTD_MAX_DEVICES)
+        return -22;
+    lock_mtd();
+    dnl_mtd_device_t *mtd = mtd_devices[index];
+    if (!mtd || !mtd->registered) {
+        unlock_mtd();
+        return 0;
+    }
+    size_t n = 0;
+    while (mtd->device.name[n] && n + 1u < name_capacity) {
+        name[n] = mtd->device.name[n];
+        ++n;
+    }
+    name[n] = 0;
+    if (mtd->device.name[n] != 0) {
+        unlock_mtd();
+        return -36;
+    }
+    info->type = (uint8_t)mtd->type;
+    info->flags = mtd->flags & DNL_MTD_WRITEABLE;
+    info->size = mtd->size > UINT32_MAX ? UINT32_MAX : (uint32_t)mtd->size;
+    info->erasesize = mtd->erasesize;
+    info->writesize = mtd->writesize;
+    info->oobsize = mtd->oobsize;
+    info->padding = 0;
+    unlock_mtd();
+    return 1;
+}
+
 dnl_mtd_device_t *dnl_mtd_find(const char *name) {
     dnl_device_t *device = dnl_device_find_ref(name);
     if (!device)
