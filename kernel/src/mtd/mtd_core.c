@@ -12,7 +12,7 @@ static void unlock_mtd(void) {
 }
 static int range_valid(const dnl_mtd_device_t *mtd, uint64_t address,
                        uint64_t length) {
-    return mtd && length && address <= mtd->size &&
+    return mtd && address <= mtd->size &&
            length <= mtd->size - address;
 }
 static int mtd_dev_open(dnl_device_t *device, uint32_t flags) {
@@ -72,7 +72,9 @@ int dnl_mtd_init(dnl_mtd_device_t *mtd, const char *name,
     if (!(flags & DNL_MTD_NO_ERASE) && (flags & DNL_MTD_WRITEABLE) &&
         !ops->erase)
         return -22;
-    if (type < DNL_MTD_TYPE_NOR || type > DNL_MTD_TYPE_NANDFLASH)
+    if (type != DNL_MTD_TYPE_RAM && type != DNL_MTD_TYPE_ROM &&
+        type != DNL_MTD_TYPE_NOR && type != DNL_MTD_TYPE_NAND &&
+        type != DNL_MTD_TYPE_DATAFLASH && type != DNL_MTD_TYPE_UBIVOLUME)
         return -22;
     if (dnl_device_init(&mtd->device, name, DNL_DEVICE_CLASS_CHARACTER,
                         &mtd_device_ops, mtd) != 0)
