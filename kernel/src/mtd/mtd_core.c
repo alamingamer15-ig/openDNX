@@ -128,6 +128,7 @@ int dnl_mtd_register(dnl_mtd_device_t *mtd) {
     mtd_devices[slot] = mtd;
     mtd->registered = 1;
     unlock_mtd();
+    (void)dnl_mtd_procfs_sync();
     return 0;
 }
 
@@ -145,7 +146,9 @@ int dnl_mtd_unregister(dnl_mtd_device_t *mtd) {
     mtd_devices[slot] = 0;
     mtd->registered = 0;
     unlock_mtd();
-    return dnl_device_unregister(&mtd->device);
+    int result = dnl_device_unregister(&mtd->device);
+    (void)dnl_mtd_procfs_sync();
+    return result;
 }
 
 int dnl_mtd_snapshot(uint32_t index,char *name,size_t name_capacity,
