@@ -12,6 +12,9 @@ typedef struct { uint32_t corrected,failed,badblocks,bbtblocks; } ecc_stats_t;
 typedef struct { uint32_t useecc,eccbytes,oobfree[8][2],eccpos[32]; } oob_info_t;
 typedef struct { uint32_t eccbytes,eccpos[64],oobavail,oobfree[8][2]; } ecc_layout_t;
 typedef struct { uint32_t start,length; uintptr_t ptr; } oob_buf_t;
+typedef struct { uint64_t start,len,ooblen,usr_data,usr_oob; uint8_t mode,padding[7]; } mtd_write_req_t;
+typedef struct { uint32_t uncorrectable_errors,corrected_bitflips,max_bitflips; } read_ecc_stats_t;
+typedef struct { uint64_t start,len,ooblen,usr_data,usr_oob; uint8_t mode,padding[7]; read_ecc_stats_t ecc_stats; } mtd_read_req_t;
 typedef struct { uint64_t start; uint32_t pad,length; uint64_t usr_ptr; } oob_buf64_t;
 
 static void fill_info(const dnl_mtd_device_t *mtd,dnl_mtd_info_user_t *info) {
@@ -62,6 +65,45 @@ int dnl_mtd_ioctl(dnl_mtd_device_t *mtd,uint32_t command,void *argument) {
         region->offset=0;
         region->erasesize=mtd->erasesize;
         region->numblocks=mtd->erasesize?(uint32_t)(mtd->size/mtd->erasesize):0;
+        return 0;
+    }
+    if(command==MTD_IOWR('M',24,mtd_write_req_t)) {
+        const mtd_write_req_t *r=argument;
+        if(!r||r->mode>2u||(!r->usr_data&&!r->usr_oob)||
+           r->len>4096u||r->ooblen>4096u||
+           (r->len&&!r->usr_data)||(r->ooblen&&!r->usr_oob))return -22;
+        if(r->mode==1u)return -95;
+        size_t done=0;
+        if(r->len){int rc=dnl_mtd_write(mtd,r->start,(size_t)r->len,&done,(const void*)(uintptr_t)r->usr_data);if(rc)return rc;if(done!=r->len)return -5;}
+        if(r->ooblen){
+            if(!mtd->writesize||!mtd->oobsize)return -95;
+            uint64_t page=r->start-(r->start%mtd->writesize);
+            size_t left=(size_t)r->ooblen,offset=0;
+            while(left){size_t chunk=left<mtd->oobsize?left:mtd->oobsize;size_t wrote=0;
+                int rc=dnl_mtd_write_oob(mtd,page,0,chunk,&wrote,(const uint8_t*)(uintptr_t)r->usr_oob+offset);
+                if(rc)return rc;if(wrote!=chunk)return -5;left-=chunk;offset+=chunk;page+=mtd->writesize;}
+        }
+        return 0;
+    }
+    if(command==MTD_IOWR('M',26,mtd_read_req_t)) {
+        mtd_read_req_t *r=argument;
+        if(!r||r->mode>2u||(!r->usr_data&&!r->usr_oob)||
+           r->len>4096u||r->ooblen>4096u||
+           (r->len&&!r->usr_data)||(r->ooblen&&!r->usr_oob))return -22;
+        if(r->mode==1u)return -95;
+        size_t done=0;
+        if(r->len){int rc=dnl_mtd_read(mtd,r->start,(size_t)r->len,&done,(void*)(uintptr_t)r->usr_data);if(rc)return rc;if(done!=r->len)return -5;}
+        if(r->ooblen){
+            if(!mtd->writesize||!mtd->oobsize)return -95;
+            uint64_t page=r->start-(r->start%mtd->writesize);
+            size_t left=(size_t)r->ooblen,offset=0;
+            while(left){size_t chunk=left<mtd->oobsize?left:mtd->oobsize;size_t got=0;
+                int rc=dnl_mtd_read_oob(mtd,page,0,chunk,&got,(uint8_t*)(uintptr_t)r->usr_oob+offset);
+                if(rc)return rc;if(got!=chunk)return -5;left-=chunk;offset+=chunk;page+=mtd->writesize;}
+        }
+        r->ecc_stats.uncorrectable_errors=mtd->ecc_failed;
+        r->ecc_stats.corrected_bitflips=mtd->ecc_corrected;
+        r->ecc_stats.max_bitflips=0;
         return 0;
     }
     if(command==MTD_IOWR('M',3,oob_buf_t)||command==MTD_IOWR('M',4,oob_buf_t)) {
@@ -121,9 +163,7 @@ int dnl_mtd_ioctl(dnl_mtd_device_t *mtd,uint32_t command,void *argument) {
     if(command==MTD_IOW('M',5,dnl_mtd_erase_info_user_t)||
        command==MTD_IOW('M',6,dnl_mtd_erase_info_user_t))
         return -95;
-    if(command==MTD_IOWR('M',24,uint8_t[48])||
-       command==MTD_IOWR('M',26,uint8_t[64]))
-        return -95; /* The generic vectored MEMREAD/MEMWRITE path is not wired yet. */
+
     if(command==MTD_IOW('M',25,uint8_t[12])||
        command==MTD_IOR('M',13,int)||
        command==MTD_IOW('M',14,int)||
