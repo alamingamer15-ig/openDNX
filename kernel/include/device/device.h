@@ -54,6 +54,7 @@ int dnl_device_register(dnl_device_t *device);
 int dnl_device_unregister(dnl_device_t *device);
 dnl_device_t *dnl_device_find_ref(const char *name);
 dnl_device_t *dnl_device_get_by_id_ref(uint64_t id);
+dnl_device_t *dnl_device_get_by_index_ref(uint32_t index);
 void dnl_device_put(dnl_device_t *device);
 uint32_t dnl_device_count(void);
 
