@@ -7,6 +7,7 @@
 
 #define DNL_MTD_NAME_MAX 31u
 #define DNL_MTD_MAX_DEVICES 16u
+#define DNL_MTD_MAGIC 0x4d54444eu
 
 #define DNL_MTD_TYPE_RAM       1u
 #define DNL_MTD_TYPE_ROM       2u
@@ -49,6 +50,7 @@ typedef struct {
 
 struct dnl_mtd_device {
     dnl_device_t device;
+    uint32_t magic;
     const dnl_mtd_ops_t *ops;
     void *priv;
     uint64_t size;
