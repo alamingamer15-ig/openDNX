@@ -23,34 +23,53 @@ if [[ ! -d "${WORK}" ]]; then
     mv "${ROOT}/build/busybox-${VERSION}" "${WORK}"
 fi
 
+# musl-tools on Debian/Ubuntu does not expose Linux UAPI headers in its include path.
+# Symlink only linux/, asm-generic/, and asm/ (never glibc headers) and pass via -idirafter.
+UAPI_DIR="${ROOT}/build/musl-uapi"
+rm -rf "${UAPI_DIR}"
+mkdir -p "${UAPI_DIR}"
+for d in /usr/include/linux /usr/include/asm-generic; do
+    [[ -d "${d}" ]] && ln -s "${d}" "${UAPI_DIR}/$(basename "${d}")"
+done
+for d in /usr/include/x86_64-linux-gnu/asm /usr/include/asm; do
+    if [[ -d "${d}" ]]; then
+        ln -s "${d}" "${UAPI_DIR}/asm"
+        break
+    fi
+done
+
 cd "${WORK}"
 make distclean >/dev/null 2>&1 || true
 make defconfig
 
 set_config() {
     local key="$1" value="$2"
-    if grep -q "^# ${key} is not set$" .config; then
-        sed -i "s|^# ${key} is not set$|${key}=${value}|" .config
-    elif grep -q "^${key}=" .config; then
-        sed -i "s|^${key}=.*$|${key}=${value}|" .config
+    local line
+    if [[ "${value}" == "n" ]]; then
+        line="# ${key} is not set"
     else
-        printf '%s=%s\n' "${key}" "${value}" >> .config
+        line="${key}=${value}"
+    fi
+    if grep -q "^# ${key} is not set$" .config; then
+        sed -i "s|^# ${key} is not set$|${line}|" .config
+    elif grep -q "^${key}=" .config; then
+        sed -i "s|^${key}=.*$|${line}|" .config
+    else
+        printf '%s\n' "${line}" >> .config
     fi
 }
 
 set_config CONFIG_STATIC y
 set_config CONFIG_HUSH y
-# BusyBox's SH_IS_* symbols form a Kconfig choice; defconfig selects ash.
-# Explicitly clear the other choice members before selecting hush.
-set_config CONFIG_SH_IS_ASH n
-set_config CONFIG_SH_IS_NONE n
 set_config CONFIG_SH_IS_HUSH y
 set_config CONFIG_HUSH_INTERACTIVE y
 set_config CONFIG_HUSH_JOB n
 set_config CONFIG_HUSH_SAVEHISTORY n
 set_config CONFIG_FEATURE_EDITING n
 set_config CONFIG_FEATURE_SH_STANDALONE y
-set_config CONFIG_EXTRA_CFLAGS '"-fno-pie"'
+set_config CONFIG_EXTRA_CFLAGS "\"-fno-pie -idirafter ${UAPI_DIR}\""
+# BusyBox 1.37.0 tc applet fails against Linux 6.8+ UAPI headers (removed TCA_CBQ_*).
+set_config CONFIG_TC n
 set_config CONFIG_EXTRA_LDFLAGS '"-no-pie -static -Wl,-Ttext-segment=0x100000000"'
 
 make oldconfig </dev/null >/dev/null
