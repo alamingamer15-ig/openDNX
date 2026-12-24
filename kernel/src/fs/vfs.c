@@ -281,7 +281,7 @@ int64_t dnl_vfs_openat(uint64_t pid,int dirfd,const char *path,uint32_t flags,ui
 }
 int64_t dnl_vfs_open(uint64_t pid,const char *path,uint32_t flags,uint32_t mode){return dnl_vfs_openat(pid,-100,path,flags,mode);}
 int dnl_vfs_close(uint64_t pid,int fd){uint64_t f=lock_fs();proc_fds_t *p=proc(pid);file_t *of=get_file(p,fd);if(!of){unlock_fs(f);return -9;}int i=p->fds[fd];p->fds[fd]=-1;file_release(i);unlock_fs(f);return 0;}
-int64_t dnl_vfs_ioctl(uint64_t pid,int fd,uint32_t command,void *argument){uint64_t f=lock_fs();file_t *of=get_file(proc(pid),fd);if(!of){unlock_fs(f);return -9;}if(of->kind!=3||!of->device||!of->device->ops||!of->device->ops->control){unlock_fs(f);return -25;}dnl_device_t *dev=of->device;unlock_fs(f);return dev->ops->control(dev,command,argument);}
+int64_t dnl_vfs_ioctl(uint64_t pid,int fd,uint32_t command,void *argument){uint64_t f=lock_fs();file_t *of=get_file(proc(pid),fd);if(!of){unlock_fs(f);return -9;}if(of->kind!=3||!of->device||!of->device->ops||!of->device->ops->control){unlock_fs(f);return -25;}dnl_device_t *dev=of->device;int result=dev->ops->control(dev,command,argument);unlock_fs(f);return result;}
 /* Pipe reads may sleep and retry when empty; regular-file reads advance the
  * shared open-file offset only by the number of bytes actually returned. */
 int64_t dnl_vfs_read(uint64_t pid,int fd,void *buf,size_t count){
@@ -299,7 +299,7 @@ int64_t dnl_vfs_read(uint64_t pid,int fd,void *buf,size_t count){
    if(scheduler_sleep_ticks(1u)!=0)scheduler_yield();continue;
   }
   if(of->kind==2){int64_t got=dnl_ext2_read(disk_fs,&of->ext2_inode,of->offset,buf,count);if(got>0)of->offset+=(uint64_t)got;unlock_fs(f);return got;}
-  if(of->kind==3){dnl_device_t *dev=of->device;uint64_t off=of->offset;unlock_fs(f);if(!dev||!dev->ops||!dev->ops->read)return -9;int64_t got=dev->ops->read(dev,off,buf,count);if(got>0){uint64_t lf=lock_fs();proc_fds_t *pp=proc(pid);file_t *again=get_file(pp,fd);if(again&&again->device==dev)again->offset+=(uint64_t)got;unlock_fs(lf);}return got;}
+  if(of->kind==3){dnl_device_t *dev=of->device;if(!dev||!dev->ops||!dev->ops->read){unlock_fs(f);return -9;}int64_t got=dev->ops->read(dev,of->offset,buf,count);if(got>0)of->offset+=(uint64_t)got;unlock_fs(f);return got;}
   node_t *n=node(of->node);if(!n||n->type==NODE_DIR){unlock_fs(f);return -21;}
   if(of->offset>=n->size){unlock_fs(f);return 0;}
   size_t len=count;if(len>n->size-of->offset)len=(size_t)(n->size-of->offset);
@@ -323,7 +323,7 @@ int64_t dnl_vfs_write(uint64_t pid,int fd,const void *buf,size_t count){
    if(scheduler_sleep_ticks(1u)!=0)scheduler_yield();continue;
   }
   if(of->kind==2){if(of->flags&DNL_VFS_O_APPEND)of->offset=of->ext2_inode.size;int64_t wrote=dnl_ext2_write(disk_fs,&of->ext2_inode,of->ext2_number,of->offset,buf,count);if(wrote>0)of->offset+=(uint64_t)wrote;unlock_fs(f);return wrote;}
-  if(of->kind==3){dnl_device_t *dev=of->device;uint64_t off=of->offset;unlock_fs(f);if(!dev||!dev->ops||!dev->ops->write)return -9;int64_t wrote=dev->ops->write(dev,off,buf,count);if(wrote>0){uint64_t lf=lock_fs();proc_fds_t *pp=proc(pid);file_t *again=get_file(pp,fd);if(again&&again->device==dev)again->offset+=(uint64_t)wrote;unlock_fs(lf);}return wrote;}
+  if(of->kind==3){dnl_device_t *dev=of->device;if(!dev||!dev->ops||!dev->ops->write){unlock_fs(f);return -9;}int64_t wrote=dev->ops->write(dev,of->offset,buf,count);if(wrote>0)of->offset+=(uint64_t)wrote;unlock_fs(f);return wrote;}
   node_t *n=node(of->node);if(!n||n->type==NODE_DIR){unlock_fs(f);return -21;}
   if(of->flags&DNL_VFS_O_APPEND)of->offset=n->size;
   if(of->offset>=DATA_MAX){unlock_fs(f);return -28;}
@@ -337,6 +337,7 @@ int dnl_vfs_fstat(uint64_t pid,int fd,dnl_linux_stat_t *s){
  uint64_t f=lock_fs();file_t *of=get_file(proc(pid),fd);int r=-9;
  if(of&&of->kind==1&&s){zero(s,sizeof(*s));s->st_dev=1;s->st_ino=0x80000000u+of->pipe_index;s->st_nlink=1;s->st_mode=0010000|0600;s->st_blksize=PIPE_CAPACITY;r=0;}
  else if(of&&of->kind==2&&s){zero(s,sizeof(*s));s->st_dev=2;s->st_ino=of->ext2_number;s->st_nlink=of->ext2_inode.links;s->st_mode=of->ext2_inode.mode;s->st_uid=of->ext2_inode.uid;s->st_gid=of->ext2_inode.gid;s->st_size=of->ext2_inode.size;s->st_blksize=disk_fs->block_size;s->st_blocks=of->ext2_inode.blocks;r=0;}
+ else if(of&&of->kind==3&&s){zero(s,sizeof(*s));s->st_dev=3;s->st_ino=of->device?of->device->id:0;s->st_nlink=1;s->st_mode=0020000|0660;s->st_rdev=of->device?of->device->id:0;s->st_blksize=512;r=0;}
  else if(of)r=stat_fill(node(of->node),s);
  unlock_fs(f);return r;
 }
