@@ -19,7 +19,7 @@ typedef struct { uint64_t start, length; } dnl_mtd_erase_info_user64_t;
 
 static void fill_info(const dnl_mtd_device_t *mtd,dnl_mtd_info_user_t *info) {
     info->type=(uint8_t)mtd->type;
-    info->flags=mtd->flags & DNL_MTD_WRITEABLE;
+    info->flags=mtd->flags;
     info->size=(uint32_t)mtd->size;
     info->erasesize=mtd->erasesize;
     info->writesize=mtd->writesize;
