@@ -18,7 +18,8 @@ static int range_valid(const dnl_mtd_device_t *mtd, uint64_t address,
 static int mtd_dev_open(dnl_device_t *device, uint32_t flags) {
     if (!device || !device->driver_data) return -19;
     dnl_mtd_device_t *mtd = (dnl_mtd_device_t *)device->driver_data;
-    if ((flags & 3u) != 0u && !(mtd->flags)) return -13;
+    if ((flags & 3u) != DNL_VFS_O_RDONLY &&
+        !(mtd->flags & DNL_MTD_WRITEABLE)) return -13;
     return 0;
 }
 static int mtd_dev_close(dnl_device_t *device) {
@@ -29,6 +30,7 @@ static int64_t mtd_dev_read(dnl_device_t *device, uint64_t offset,
     dnl_mtd_device_t *mtd = device ? device->driver_data : 0;
     size_t done = 0;
     int rc;
+    if (!mtd || mtd->magic != DNL_MTD_MAGIC) return -19;
     if (length > (uint64_t)(size_t)-1)
         return -22;
     if (offset >= mtd->size) return 0;
@@ -41,6 +43,8 @@ static int64_t mtd_dev_write(dnl_device_t *device, uint64_t offset,
     dnl_mtd_device_t *mtd = device ? device->driver_data : 0;
     size_t done = 0;
     int rc;
+    if (!mtd || mtd->magic != DNL_MTD_MAGIC) return -19;
+    if (!(mtd->flags & DNL_MTD_WRITEABLE)) return -30;
     if (length > (uint64_t)(size_t)-1)
         return -22;
     if (offset >= mtd->size) return -28;
@@ -172,7 +176,7 @@ int dnl_mtd_snapshot(uint32_t index,char *name,size_t name_capacity,
         return -36;
     }
     info->type = (uint8_t)mtd->type;
-    info->flags = mtd->flags & DNL_MTD_WRITEABLE;
+    info->flags = mtd->flags;
     info->size = mtd->size > UINT32_MAX ? UINT32_MAX : (uint32_t)mtd->size;
     info->erasesize = mtd->erasesize;
     info->writesize = mtd->writesize;
