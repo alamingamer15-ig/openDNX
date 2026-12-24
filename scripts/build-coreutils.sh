@@ -42,6 +42,32 @@ for d in /usr/include/x86_64-linux-gnu/asm /usr/include/asm; do
     fi
 done
 
+# musl currently lacks the C23 checked-arithmetic header and c32tolower
+# declaration expected by this Coreutils/Gnulib snapshot. Keep the fallbacks
+# local to this build; do not alter the target kernel UAPI or system headers.
+COMPAT_DIR="${ROOT}/build/coreutils-musl-compat"
+mkdir -p "${COMPAT_DIR}"
+cat > "${COMPAT_DIR}/stdckdint.h" <<'EOF'
+#ifndef OPENDNX_COREUTILS_STDCKDINT_H
+#define OPENDNX_COREUTILS_STDCKDINT_H
+/* C23 checked arithmetic, implemented with compiler overflow builtins. */
+#define ckd_add(result, a, b) __builtin_add_overflow((a), (b), (result))
+#define ckd_sub(result, a, b) __builtin_sub_overflow((a), (b), (result))
+#define ckd_mul(result, a, b) __builtin_mul_overflow((a), (b), (result))
+#endif
+EOF
+cat > "${COMPAT_DIR}/musl-coreutils.h" <<'EOF'
+#ifndef OPENDNX_COREUTILS_MUSL_COMPAT_H
+#define OPENDNX_COREUTILS_MUSL_COMPAT_H
+#include <wchar.h>
+#include <uchar.h>
+/* C23 c32tolower equivalent using musl's locale-aware wide-char primitive. */
+#ifndef OPENDNX_HAVE_C32TOLOWER
+#define c32tolower(c) ((char32_t) towlower((wint_t) (c)))
+#endif
+#endif
+EOF
+
 cd "${WORK}"
 if [[ -f Makefile ]]; then
     make distclean >/dev/null 2>&1 || true
@@ -50,7 +76,7 @@ fi
 # stdbuf requires libstdbuf.so (incompatible with static linking).
 FORCE_UNSAFE_CONFIGURE=1 ./configure \
     CC=musl-gcc \
-    CFLAGS="-O2 -fno-pie -idirafter ${UAPI_DIR}" \
+    CFLAGS="-O2 -fno-pie -I${COMPAT_DIR} -include ${COMPAT_DIR}/musl-coreutils.h -idirafter ${UAPI_DIR}" \
     LDFLAGS="-no-pie -static" \
     --disable-nls \
     --enable-single-binary=symlinks \
