@@ -960,6 +960,19 @@ static void mtd_vfs_self_test(void) {
         (status.st_mode & 0170000u) != 0020000u ||
         dnl_vfs_close(1u, (int)fd) != 0)
         kernel_test_halt("MTD: character-device stat/close failed");
+    int64_t proc_fd=dnl_vfs_open(1u,"/proc/mtd",DNL_VFS_O_RDONLY,0u);
+    char proc_text[256];
+    int found_name=0;
+    if(proc_fd<3)kernel_test_halt("MTD: /proc/mtd was not created");
+    int64_t proc_len=dnl_vfs_read(1u,(int)proc_fd,proc_text,sizeof(proc_text));
+    if(proc_len<=0||dnl_vfs_close(1u,(int)proc_fd)!=0)
+        kernel_test_halt("MTD: /proc/mtd could not be read");
+    for(int64_t i=0;i+9<=proc_len;i++){
+        static const char expected[]="ramflash0";
+        size_t j=0;while(j<sizeof(expected)-1u&&proc_text[i+(int64_t)j]==expected[j])j++;
+        if(j==sizeof(expected)-1u){found_name=1;break;}
+    }
+    if(!found_name)kernel_test_halt("MTD: /proc/mtd omitted the registered device");
     serial_write("MTD: /dev VFS, Linux info/erase/bad-block ioctls, NOR programming rules and readback passed\n");
 }
 
