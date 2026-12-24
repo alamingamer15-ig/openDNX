@@ -138,14 +138,16 @@ int dnl_mtd_ioctl(dnl_mtd_device_t *mtd,uint32_t command,void *argument) {
         };
         return 0;
     }
-    if(command==MTD_IOR('M',10,oob_info_t)||
-       command==MTD_IOR('M',17,ecc_layout_t)) {
+    if(command==MTD_IOR('M',10,oob_info_t)) {
         if(!argument)return -14;
-        if(mtd->oobsize)return -95;
-        if(command==MTD_IOR('M',10,oob_info_t))
-            *(oob_info_t*)argument=(oob_info_t){0};
-        else
-            *(ecc_layout_t*)argument=(ecc_layout_t){0};
+        oob_info_t *layout=argument;*layout=(oob_info_t){0};
+        if(mtd->oobsize){layout->useecc=0;layout->oobfree[0][0]=0;layout->oobfree[0][1]=mtd->oobsize;}
+        return 0;
+    }
+    if(command==MTD_IOR('M',17,ecc_layout_t)) {
+        if(!argument)return -14;
+        ecc_layout_t *layout=argument;*layout=(ecc_layout_t){0};
+        if(mtd->oobsize){layout->oobavail=mtd->oobsize;layout->oobfree[0].offset=0;layout->oobfree[0].length=mtd->oobsize;}
         return 0;
     }
     if(command==MTD_IOR('M',23,dnl_mtd_erase_info_user_t)) {
