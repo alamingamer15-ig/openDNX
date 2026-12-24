@@ -139,6 +139,16 @@ dnl_device_t *dnl_device_get_by_id_ref(uint64_t id) {
     irq_restore(flags);
     return found;
 }
+dnl_device_t *dnl_device_get_by_index_ref(uint32_t index) {
+    if (index >= DNL_DEVICE_MAX) return 0;
+    const uint64_t flags = irq_save();
+    lock_registry();
+    dnl_device_t *found = registry[index];
+    if (found && dnl_object_get(&found->object) != 0) found = 0;
+    unlock_registry();
+    irq_restore(flags);
+    return found;
+}
 void dnl_device_put(dnl_device_t *device) {
     if (device) dnl_object_put(&device->object);
 }
