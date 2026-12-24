@@ -48,6 +48,10 @@ typedef struct {
     int (*is_bad)(dnl_mtd_device_t *mtd, uint64_t address);
     int (*mark_bad)(dnl_mtd_device_t *mtd, uint64_t address);
     int (*sync)(dnl_mtd_device_t *mtd);
+    int (*read_oob)(dnl_mtd_device_t *mtd,uint64_t from,uint32_t offset,
+                    size_t length,size_t *retlen,void *buffer);
+    int (*write_oob)(dnl_mtd_device_t *mtd,uint64_t to,uint32_t offset,
+                     size_t length,size_t *retlen,const void *buffer);
 } dnl_mtd_ops_t;
 
 struct dnl_mtd_device {
@@ -86,6 +90,10 @@ int dnl_mtd_erase(dnl_mtd_device_t *mtd, uint64_t address, uint64_t length);
 int dnl_mtd_is_bad(dnl_mtd_device_t *mtd, uint64_t address);
 int dnl_mtd_mark_bad(dnl_mtd_device_t *mtd, uint64_t address);
 int dnl_mtd_sync(dnl_mtd_device_t *mtd);
+int dnl_mtd_read_oob(dnl_mtd_device_t *mtd,uint64_t from,uint32_t offset,
+                     size_t length,size_t *retlen,void *buffer);
+int dnl_mtd_write_oob(dnl_mtd_device_t *mtd,uint64_t to,uint32_t offset,
+                      size_t length,size_t *retlen,const void *buffer);
 
 /* CI and development-only NOR flash emulator, exposed as /dev/ramflash0. */
 int dnl_mtd_ram_test_init(void);
