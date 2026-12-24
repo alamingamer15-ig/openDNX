@@ -652,6 +652,7 @@ static int64_t linux_sys_ioctl(uint64_t fd, uint64_t req, uint64_t arg) {
         uint32_t size = (uint32_t)((req >> 16) & 0x3fffu);
         uint8_t payload[512];
         uint8_t oob_data[4096];
+        uint8_t mtd_data[4096];
         if (size > sizeof(payload)) return -22;
         if (((req >> 8) & 0xffu) == (uint64_t)'M') {
             uint32_t nr=(uint32_t)(req & 0xffu);
@@ -665,15 +666,15 @@ static int64_t linux_sys_ioctl(uint64_t fd, uint64_t req, uint64_t arg) {
                    (data_len&&!data_user)||(oob_len&&!oob_user)||
                    (!data_user&&!oob_user))return -22;
                 if(nr==24u){
-                    if(data_len&&copy_from_user(s,oob_data,data_user,(size_t)data_len)!=0)return -14;
+                    if(data_len&&copy_from_user(s,mtd_data,data_user,(size_t)data_len)!=0)return -14;
                     if(oob_len&&copy_from_user(s,oob_data+2048u,oob_user,(size_t)oob_len)!=0)return -14;
                 }
-                if(data_user)*(uint64_t*)(void*)(payload+24)=(uint64_t)(uintptr_t)oob_data;
+                if(data_user)*(uint64_t*)(void*)(payload+24)=(uint64_t)(uintptr_t)mtd_data;
                 if(oob_user)*(uint64_t*)(void*)(payload+32)=(uint64_t)(uintptr_t)(oob_data+2048u);
                 int64_t result=dnl_vfs_ioctl(process_current_pid(),(int)fd,(uint32_t)req,payload);
                 if(result<0)return result;
                 if(nr==26u){
-                    if(data_len&&copy_to_user(s,data_user,oob_data,(size_t)data_len)!=0)return -14;
+                    if(data_len&&copy_to_user(s,data_user,mtd_data,(size_t)data_len)!=0)return -14;
                     if(oob_len&&copy_to_user(s,oob_user,oob_data+2048u,(size_t)oob_len)!=0)return -14;
                 }
                 *(uint64_t*)(void*)(payload+24)=data_user;
