@@ -165,7 +165,12 @@ int dnl_mtd_read(dnl_mtd_device_t *mtd, uint64_t from, size_t length,
         return -22;
     if (!length)
         return 0;
-    return mtd->ops->read(mtd, from, length, retlen, buffer);
+    int rc = mtd->ops->read(mtd, from, length, retlen, buffer);
+    if (*retlen > length) {
+        *retlen = 0;
+        return -5;
+    }
+    return rc;
 }
 int dnl_mtd_write(dnl_mtd_device_t *mtd, uint64_t to, size_t length,
                  size_t *retlen, const void *buffer) {
@@ -179,7 +184,12 @@ int dnl_mtd_write(dnl_mtd_device_t *mtd, uint64_t to, size_t length,
     if (!(mtd->flags & DNL_MTD_BIT_WRITEABLE) &&
         (to % mtd->writesize || length % mtd->writesize))
         return -22;
-    return mtd->ops->write(mtd, to, length, retlen, buffer);
+    int rc = mtd->ops->write(mtd, to, length, retlen, buffer);
+    if (*retlen > length) {
+        *retlen = 0;
+        return -5;
+    }
+    return rc;
 }
 int dnl_mtd_erase(dnl_mtd_device_t *mtd, uint64_t address, uint64_t length) {
     if (!mtd || mtd->magic != DNL_MTD_MAGIC || !mtd->registered || !(mtd->flags & DNL_MTD_WRITEABLE) ||
