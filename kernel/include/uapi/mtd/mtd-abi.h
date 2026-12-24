@@ -31,6 +31,7 @@ struct mtd_oob_buf64 {
     uint32_t pad, length;
     uint64_t usr_ptr;
 };
+struct otp_info { uint32_t start, length, locked; };
 struct mtd_ecc_stats {
     uint32_t corrected, failed, badblocks, bbtblocks;
 };
