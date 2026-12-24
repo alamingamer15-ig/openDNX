@@ -80,6 +80,9 @@ int dnl_mtd_is_bad(dnl_mtd_device_t *mtd, uint64_t address);
 int dnl_mtd_mark_bad(dnl_mtd_device_t *mtd, uint64_t address);
 int dnl_mtd_sync(dnl_mtd_device_t *mtd);
 
+/* CI and development-only NOR flash emulator, exposed as /dev/ramflash0. */
+int dnl_mtd_ram_test_init(void);
+
 /* Dispatches the Linux MTD userspace ioctl subset for an opened MTD device.
  * The argument must already have been copied into kernel memory. */
 int dnl_mtd_ioctl(dnl_mtd_device_t *mtd, uint32_t command, void *argument);
