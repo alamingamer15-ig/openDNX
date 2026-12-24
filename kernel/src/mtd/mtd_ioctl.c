@@ -1,5 +1,4 @@
 #include "mtd/mtd.h"
-#include <limits.h>
 
 #define MTD_IOC_NRBITS 8u
 #define MTD_IOC_TYPEBITS 8u
@@ -32,7 +31,7 @@ static void fill_info(const dnl_mtd_device_t *mtd,
 }
 
 int dnl_mtd_ioctl(dnl_mtd_device_t *mtd, uint32_t command, void *argument) {
-    if (!mtd || !mtd->registered)
+    if (!mtd || mtd->magic != DNL_MTD_MAGIC || !mtd->registered)
         return -19;
     if (command == MTD_IOR('M', 1, dnl_mtd_info_user_t)) {
         if (!argument || mtd->size > UINT32_MAX)
