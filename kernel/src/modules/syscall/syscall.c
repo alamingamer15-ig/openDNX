@@ -651,7 +651,36 @@ static int64_t linux_sys_ioctl(uint64_t fd, uint64_t req, uint64_t arg) {
         uint32_t direction = (uint32_t)((req >> 30) & 3u);
         uint32_t size = (uint32_t)((req >> 16) & 0x3fffu);
         uint8_t payload[512];
+        uint8_t oob_data[4096];
         if (size > sizeof(payload)) return -22;
+        if (((req >> 8) & 0xffu) == (uint64_t)'M') {
+            uint32_t nr=(uint32_t)(req & 0xffu);
+            if ((nr==3u&&size==16u)||(nr==4u&&size==16u)||
+                (nr==21u&&size==24u)||(nr==22u&&size==24u)) {
+                if (!arg || copy_from_user(s,payload,arg,size)!=0) return -14;
+                uint32_t length, nested_read=(nr==4u||nr==22u);
+                uint64_t nested;
+                if (nr==3u||nr==4u) {
+                    length=*(uint32_t*)(void*)(payload+4);
+                    nested=(uint64_t)*(uintptr_t*)(void*)(payload+8);
+                    *(uintptr_t*)(void*)(payload+8)=(uintptr_t)oob_data;
+                } else {
+                    length=*(uint32_t*)(void*)(payload+12);
+                    nested=*(uint64_t*)(void*)(payload+16);
+                    *(uint64_t*)(void*)(payload+16)=(uint64_t)(uintptr_t)oob_data;
+                }
+                if (!nested || !length || length>sizeof(oob_data)) return -22;
+                if (!nested_read && copy_from_user(s,oob_data,nested,length)!=0)
+                    return -14;
+                int64_t result=dnl_vfs_ioctl(process_current_pid(),(int)fd,
+                                             (uint32_t)req,payload);
+                if (result<0) return result;
+                if (nested_read && copy_to_user(s,nested,oob_data,length)!=0)
+                    return -14;
+                if (copy_to_user(s,arg,payload,size)!=0) return -14;
+                return result;
+            }
+        }
         if (size && (direction & 1u)) {
             if (!arg || copy_from_user(s, payload, arg, size) != 0)
                 return -14;
