@@ -61,6 +61,10 @@ set_config() {
 
 set_config CONFIG_STATIC y
 set_config CONFIG_HUSH y
+# SH_IS_* is a Kconfig choice. defconfig selects ash, so clear that choice
+# member (and the "none" member) before selecting hush as /bin/sh.
+set_config CONFIG_SH_IS_ASH n
+set_config CONFIG_SH_IS_NONE n
 set_config CONFIG_SH_IS_HUSH y
 set_config CONFIG_HUSH_INTERACTIVE y
 set_config CONFIG_HUSH_JOB n
