@@ -40,6 +40,10 @@ set_config() {
 
 set_config CONFIG_STATIC y
 set_config CONFIG_HUSH y
+# BusyBox's SH_IS_* symbols form a Kconfig choice; defconfig selects ash.
+# Explicitly clear the other choice members before selecting hush.
+set_config CONFIG_SH_IS_ASH n
+set_config CONFIG_SH_IS_NONE n
 set_config CONFIG_SH_IS_HUSH y
 set_config CONFIG_HUSH_INTERACTIVE y
 set_config CONFIG_HUSH_JOB n
