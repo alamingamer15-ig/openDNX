@@ -659,7 +659,7 @@ static int64_t linux_sys_ioctl(uint64_t fd, uint64_t req, uint64_t arg) {
             for (uint32_t i=0;i<size;i++) payload[i]=0;
         }
         int64_t result = dnl_vfs_ioctl(process_current_pid(), (int)fd,
-                                       (uint32_t)req, size ? payload : 0);
+                                       (uint32_t)req, size ? payload : (void *)(uintptr_t)arg);
         if (result < 0) return result;
         if (size && (direction & 2u) &&
             copy_to_user(s, arg, payload, size) != 0)
