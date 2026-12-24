@@ -51,12 +51,12 @@ fi
 FORCE_UNSAFE_CONFIGURE=1 ./configure \
     CC=musl-gcc \
     CFLAGS="-O2 -fno-pie -idirafter ${UAPI_DIR}" \
-    LDFLAGS="-no-pie -static -Wl,-Ttext-segment=0x100000000" \
+    LDFLAGS="-no-pie -static" \
     --disable-nls \
     --enable-single-binary=symlinks \
     --enable-no-install-program=stdbuf,kill,uptime
 
-make -j"$(nproc)" src/coreutils
+make -j"$(nproc)" LDFLAGS="-no-pie -static -Wl,-Ttext-segment=0x100000000" src/coreutils
 install -m 0755 src/coreutils "${OUTPUT}"
 
 readelf -h "${OUTPUT}" | grep -q 'Type:.*EXEC'
