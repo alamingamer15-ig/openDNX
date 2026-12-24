@@ -2,6 +2,8 @@
 
 static dnl_mtd_device_t *mtd_devices[DNL_MTD_MAX_DEVICES];
 static volatile uint32_t mtd_lock;
+typedef struct { dnl_mtd_device_t mtd; dnl_mtd_device_t *parent; uint64_t offset; uint32_t used; } mtd_partition_t;
+static mtd_partition_t mtd_partitions[DNL_MTD_MAX_PARTITIONS];
 
 static void lock_mtd(void) {
     while (__atomic_test_and_set(&mtd_lock, __ATOMIC_ACQUIRE))
@@ -139,6 +141,7 @@ int dnl_mtd_register(dnl_mtd_device_t *mtd) {
 int dnl_mtd_unregister(dnl_mtd_device_t *mtd) {
     if (!mtd || mtd->magic != DNL_MTD_MAGIC)
         return -22;
+    if (mtd->child_count) return -16;
     lock_mtd();
     uint32_t slot = DNL_MTD_MAX_DEVICES;
     for (uint32_t i = 0; i < DNL_MTD_MAX_DEVICES; ++i)
@@ -153,6 +156,81 @@ int dnl_mtd_unregister(dnl_mtd_device_t *mtd) {
     int result = dnl_device_unregister(&mtd->device);
     (void)dnl_mtd_procfs_sync();
     return result;
+}
+
+static int partition_read(dnl_mtd_device_t *mtd,uint64_t from,size_t length,size_t *done,void *buffer) {
+    mtd_partition_t *part=mtd?(mtd_partition_t*)mtd->priv:0;
+    if(!part||!part->used||from>mtd->size||length>mtd->size-from)return -22;
+    return dnl_mtd_read(part->parent,part->offset+from,length,done,buffer);
+}
+static int partition_write(dnl_mtd_device_t *mtd,uint64_t to,size_t length,size_t *done,const void *buffer) {
+    mtd_partition_t *part=mtd?(mtd_partition_t*)mtd->priv:0;
+    if(!part||!part->used||to>mtd->size||length>mtd->size-to)return -22;
+    return dnl_mtd_write(part->parent,part->offset+to,length,done,buffer);
+}
+static int partition_erase(dnl_mtd_device_t *mtd,uint64_t address,uint64_t length) {
+    mtd_partition_t *part=mtd?(mtd_partition_t*)mtd->priv:0;
+    if(!part||!part->used||address>mtd->size||length>mtd->size-address)return -22;
+    return dnl_mtd_erase(part->parent,part->offset+address,length);
+}
+static int partition_is_bad(dnl_mtd_device_t *mtd,uint64_t address) {
+    mtd_partition_t *part=mtd?(mtd_partition_t*)mtd->priv:0;
+    if(!part||!part->used||address>=mtd->size)return -22;
+    return dnl_mtd_is_bad(part->parent,part->offset+address);
+}
+static int partition_mark_bad(dnl_mtd_device_t *mtd,uint64_t address) {
+    mtd_partition_t *part=mtd?(mtd_partition_t*)mtd->priv:0;
+    if(!part||!part->used||address>=mtd->size)return -22;
+    return dnl_mtd_mark_bad(part->parent,part->offset+address);
+}
+static int partition_sync(dnl_mtd_device_t *mtd) {
+    mtd_partition_t *part=mtd?(mtd_partition_t*)mtd->priv:0;
+    return part&&part->used?dnl_mtd_sync(part->parent):-22;
+}
+static const dnl_mtd_ops_t partition_ops={
+    .read=partition_read,.write=partition_write,.erase=partition_erase,
+    .is_bad=partition_is_bad,.mark_bad=partition_mark_bad,.sync=partition_sync
+};
+int dnl_mtd_add_partition(dnl_mtd_device_t *parent,const char *name,uint64_t offset,uint64_t size) {
+    if(!parent||parent->magic!=DNL_MTD_MAGIC||!parent->registered||!name||!size||
+       offset>parent->size||size>parent->size-offset)return -22;
+    if(parent->erasesize&&(offset%parent->erasesize||size%parent->erasesize))return -22;
+    if(parent->writesize&&(offset%parent->writesize||size%parent->writesize))return -22;
+    lock_mtd();
+    mtd_partition_t *slot=0;
+    for(uint32_t i=0;i<DNL_MTD_MAX_PARTITIONS;i++){
+        if(mtd_partitions[i].used&&mtd_partitions[i].parent==parent&&
+           mtd_partitions[i].offset<offset+size&&offset<mtd_partitions[i].offset+mtd_partitions[i].mtd.size){
+            unlock_mtd();return -17;
+        }
+        if(!mtd_partitions[i].used&&!slot)slot=&mtd_partitions[i];
+    }
+    if(!slot){unlock_mtd();return -28;}
+    slot->used=1;slot->parent=parent;slot->offset=offset;
+    unlock_mtd();
+    int result=dnl_mtd_init(&slot->mtd,name,&partition_ops,slot,size,
+        parent->erasesize,parent->writesize,parent->oobsize,parent->type,parent->flags);
+    if(!result)result=dnl_mtd_register(&slot->mtd);
+    if(result){
+        lock_mtd();slot->used=0;slot->parent=0;slot->offset=0;unlock_mtd();
+        return result;
+    }
+    lock_mtd();parent->child_count++;unlock_mtd();
+    return 0;
+}
+int dnl_mtd_del_partition(const char *name) {
+    if(!name)return -22;
+    lock_mtd();mtd_partition_t *slot=0;
+    for(uint32_t i=0;i<DNL_MTD_MAX_PARTITIONS;i++)
+        if(mtd_partitions[i].used&&mtd_partitions[i].mtd.device.name[0]){
+            const char *a=mtd_partitions[i].mtd.device.name;size_t j=0;
+            while(a[j]&&name[j]&&a[j]==name[j])j++;
+            if(!a[j]&&!name[j]){slot=&mtd_partitions[i];break;}
+        }
+    unlock_mtd();if(!slot)return -2;
+    int result=dnl_mtd_unregister(&slot->mtd);if(result)return result;
+    lock_mtd();if(slot->parent&&slot->parent->child_count)slot->parent->child_count--;
+    slot->used=0;slot->parent=0;slot->offset=0;unlock_mtd();return 0;
 }
 
 int dnl_mtd_snapshot(uint32_t index,char *name,size_t name_capacity,
