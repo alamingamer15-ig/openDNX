@@ -205,7 +205,7 @@ int64_t dnl_vfs_openat(uint64_t pid,int dirfd,const char *path,uint32_t flags,ui
  /* Character devices registered with the device core are exposed as
   * /dev/<device-name>. Keep a reference for the lifetime of the open-file
   * description so unregister cannot invalidate an active descriptor. */
- if(path[0]=='/'&&path[1]=='d'&&path[2]=='e'&&path[3]=='v'&&path[4]=='/'){
+ if(slen(path)>5u&&path[0]=='/'&&path[1]=='d'&&path[2]=='e'&&path[3]=='v'&&path[4]=='/'){
   const char *name=path+5;int valid=name[0]!=0;
   for(size_t k=0;name[k];++k)if(name[k]=='/'||k>DNL_DEVICE_NAME_MAX)valid=0;
   dnl_device_t *dev=valid?dnl_device_find_ref(name):0;
@@ -332,7 +332,7 @@ int64_t dnl_vfs_write(uint64_t pid,int fd,const void *buf,size_t count){
   of->offset+=len;if(of->offset>n->size)n->size=of->offset;unlock_fs(f);return len?(int64_t)len:(count?-28:0);
  }
 }
-int64_t dnl_vfs_lseek(uint64_t pid,int fd,int64_t off,int whence){uint64_t f=lock_fs();file_t *of=get_file(proc(pid),fd);if(!of){unlock_fs(f);return -9;}if(of->kind==1){unlock_fs(f);return -29;}node_t *n=of->kind==2?0:node(of->node);int64_t size=of->kind==2?(int64_t)of->ext2_inode.size:(n?(int64_t)n->size:-1);int64_t base=whence==0?0:whence==1?(int64_t)of->offset:whence==2?size:-1;if(base<0||(off<0&&off < -base)||(off>0&&base>INT64_MAX-off)){unlock_fs(f);return -22;}int64_t result=base+off;if(result<0){unlock_fs(f);return -22;}of->offset=(uint64_t)result;unlock_fs(f);return result;}
+int64_t dnl_vfs_lseek(uint64_t pid,int fd,int64_t off,int whence){uint64_t f=lock_fs();file_t *of=get_file(proc(pid),fd);if(!of){unlock_fs(f);return -9;}if(of->kind==1){unlock_fs(f);return -29;}if(of->kind==3){uint64_t size=of->device&&of->device->ops&&of->device->ops->get_size?of->device->ops->get_size(of->device):0;if(!size||size>INT64_MAX){unlock_fs(f);return -29;}int64_t base=whence==0?0:whence==1?(int64_t)of->offset:whence==2?(int64_t)size:-1;if(base<0||(off<0&&off < -base)||(off>0&&base>INT64_MAX-off)){unlock_fs(f);return -22;}int64_t result=base+off;if(result<0||(uint64_t)result>size){unlock_fs(f);return -22;}of->offset=(uint64_t)result;unlock_fs(f);return result;}node_t *n=of->kind==2?0:node(of->node);int64_t size=of->kind==2?(int64_t)of->ext2_inode.size:(n?(int64_t)n->size:-1);int64_t base=whence==0?0:whence==1?(int64_t)of->offset:whence==2?size:-1;if(base<0||(off<0&&off < -base)||(off>0&&base>INT64_MAX-off)){unlock_fs(f);return -22;}int64_t result=base+off;if(result<0){unlock_fs(f);return -22;}of->offset=(uint64_t)result;unlock_fs(f);return result;}
 int dnl_vfs_fstat(uint64_t pid,int fd,dnl_linux_stat_t *s){
  uint64_t f=lock_fs();file_t *of=get_file(proc(pid),fd);int r=-9;
  if(of&&of->kind==1&&s){zero(s,sizeof(*s));s->st_dev=1;s->st_ino=0x80000000u+of->pipe_index;s->st_nlink=1;s->st_mode=0010000|0600;s->st_blksize=PIPE_CAPACITY;r=0;}
@@ -343,6 +343,11 @@ int dnl_vfs_fstat(uint64_t pid,int fd,dnl_linux_stat_t *s){
 }
 int dnl_vfs_stat(uint64_t pid,const char *path,dnl_linux_stat_t *s){
  uint64_t f=lock_fs();proc_fds_t *p=proc(pid);int ix=p?resolve(p,path):-24;int r=ix<0?ix:stat_fill(node(ix),s);
+ if(r==-2&&path&&s&&slen(path)>5u&&path[0]=='/'&&path[1]=='d'&&path[2]=='e'&&path[3]=='v'&&path[4]=='/'){
+  const char *name=path+5;int valid=1;for(size_t k=0;name[k];++k)if(name[k]=='/'||k>DNL_DEVICE_NAME_MAX)valid=0;
+  dnl_device_t *dev=valid?dnl_device_find_ref(name):0;
+  if(dev){zero(s,sizeof(*s));s->st_dev=3;s->st_ino=dev->id;s->st_nlink=1;s->st_mode=0020000|0660;s->st_rdev=dev->id;s->st_blksize=512;dnl_device_put(dev);r=0;}
+ }
  if(r==-2&&disk_fs&&path&&path[0]=='/'&&s){
   int search=ext2_check_search(p,path);
   if(search)r=search;
