@@ -18,7 +18,7 @@ static int range_valid(const dnl_mtd_device_t *mtd, uint64_t address,
 static int mtd_dev_open(dnl_device_t *device, uint32_t flags) {
     if (!device || !device->driver_data) return -19;
     dnl_mtd_device_t *mtd = (dnl_mtd_device_t *)device->driver_data;
-    if ((flags & 3u) != DNL_VFS_O_RDONLY &&
+    if ((flags & 3u) != 0u &&
         !(mtd->flags & DNL_MTD_WRITEABLE)) return -13;
     return 0;
 }
