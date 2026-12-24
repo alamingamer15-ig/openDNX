@@ -61,6 +61,7 @@ struct dnl_mtd_device {
     uint32_t type;
     uint32_t flags;
     uint32_t registered;
+    uint32_t ecc_corrected, ecc_failed, ecc_badblocks, ecc_bbtblocks;
 };
 
 int dnl_mtd_init(dnl_mtd_device_t *mtd, const char *name,
