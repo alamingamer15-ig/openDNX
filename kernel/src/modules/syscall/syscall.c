@@ -683,7 +683,8 @@ static int64_t linux_sys_ioctl(uint64_t fd, uint64_t req, uint64_t arg) {
                 if(copy_to_user(s,arg,payload,size)!=0)return -14;
                 return result;
             }
-            if ((nr==3u&&size==16u)||(nr==4u&&size==16u)||
+            if ((nr==3u&&size==8u+sizeof(uintptr_t))||
+                (nr==4u&&size==8u+sizeof(uintptr_t))||
                 (nr==21u&&size==24u)||(nr==22u&&size==24u)) {
                 if (!arg || copy_from_user(s,payload,arg,size)!=0) return -14;
                 uint32_t length, nested_read=(nr==4u||nr==22u);
