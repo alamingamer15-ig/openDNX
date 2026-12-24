@@ -281,7 +281,7 @@ int64_t dnl_vfs_openat(uint64_t pid,int dirfd,const char *path,uint32_t flags,ui
 }
 int64_t dnl_vfs_open(uint64_t pid,const char *path,uint32_t flags,uint32_t mode){return dnl_vfs_openat(pid,-100,path,flags,mode);}
 int dnl_vfs_close(uint64_t pid,int fd){uint64_t f=lock_fs();proc_fds_t *p=proc(pid);file_t *of=get_file(p,fd);if(!of){unlock_fs(f);return -9;}int i=p->fds[fd];p->fds[fd]=-1;file_release(i);unlock_fs(f);return 0;}
-int64_t dnl_vfs_ioctl(uint64_t pid,int fd,uint32_t command,void *argument){uint64_t f=lock_fs();file_t *of=get_file(proc(pid),fd);if(!of){unlock_fs(f);return -9;}if(of->kind!=3||!of->device||!of->device->ops||!of->device->ops->control){unlock_fs(f);return -25;}dnl_device_t *dev=of->device;int result=dev->ops->control(dev,command,argument);unlock_fs(f);return result;}
+int64_t dnl_vfs_ioctl(uint64_t pid,int fd,uint32_t command,void *argument){uint64_t f=lock_fs();file_t *of=get_file(proc(pid),fd);if(!of){unlock_fs(f);return -9;}if(of->kind!=3||!of->device||!of->device->ops||!of->device->ops->control){unlock_fs(f);return -25;}if((command==0x40084d02u||command==0x40104d14u||command==0x40084d0cu||command==0xc0104d03u||command==0xc0184d15u||command==0xc0304d18u||command==0x400c4d19u||command==0xc00c4d10u)&&(of->flags&3u)==DNL_VFS_O_RDONLY){unlock_fs(f);return -1;}dnl_device_t *dev=of->device;int result=dev->ops->control(dev,command,argument);unlock_fs(f);return result;}
 /* Pipe reads may sleep and retry when empty; regular-file reads advance the
  * shared open-file offset only by the number of bytes actually returned. */
 int64_t dnl_vfs_read(uint64_t pid,int fd,void *buf,size_t count){
