@@ -31,6 +31,8 @@ static int64_t mtd_dev_read(dnl_device_t *device, uint64_t offset,
     int rc;
     if (length > (uint64_t)(size_t)-1)
         return -22;
+    if (offset >= mtd->size) return 0;
+    if (length > mtd->size - offset) length = mtd->size - offset;
     rc = dnl_mtd_read(mtd, offset, (size_t)length, &done, buffer);
     return rc ? rc : (int64_t)done;
 }
@@ -41,6 +43,8 @@ static int64_t mtd_dev_write(dnl_device_t *device, uint64_t offset,
     int rc;
     if (length > (uint64_t)(size_t)-1)
         return -22;
+    if (offset >= mtd->size) return -28;
+    if (length > mtd->size - offset) length = mtd->size - offset;
     rc = dnl_mtd_write(mtd, offset, (size_t)length, &done, buffer);
     return rc ? rc : (int64_t)done;
 }
