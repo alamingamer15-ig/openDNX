@@ -973,7 +973,44 @@ static void mtd_vfs_self_test(void) {
         if(j==sizeof(expected)-1u){found_name=1;break;}
     }
     if(!found_name)kernel_test_halt("MTD: /proc/mtd omitted the registered device");
-    serial_write("MTD: /dev VFS, Linux info/erase/bad-block ioctls, NOR programming rules and readback passed\n");
+    int64_t nand_fd=dnl_vfs_open(1u,"/dev/ramnand0",DNL_VFS_O_RDWR,0u);
+    dnl_mtd_info_user_t nand_info;
+    uint8_t nand_page[512],nand_readback[512],oob_write[4]={0x12,0x34,0x56,0x78},oob_read[4]={0};
+    struct { uint32_t start,length; uintptr_t ptr; } oob={0u,4u,(uintptr_t)oob_write};
+    for(size_t i=0;i<sizeof(nand_page);i++)nand_page[i]=(uint8_t)(i^0x5au);
+    if(nand_fd<3||dnl_vfs_ioctl(1u,(int)nand_fd,0x80204d01u,&nand_info)!=0||
+       nand_info.type!=DNL_MTD_TYPE_NAND||nand_info.writesize!=512u||nand_info.oobsize!=16u)
+        kernel_test_halt("MTD NAND: geometry or device registration failed");
+    if(dnl_vfs_write(1u,(int)nand_fd,nand_page,sizeof(nand_page))!=(int64_t)sizeof(nand_page)||
+       dnl_vfs_lseek(1u,(int)nand_fd,0,0)!=0||
+       dnl_vfs_read(1u,(int)nand_fd,nand_readback,sizeof(nand_readback))!=(int64_t)sizeof(nand_readback))
+        kernel_test_halt("MTD NAND: page read/write failed");
+    for(size_t i=0;i<sizeof(nand_page);i++)if(nand_page[i]!=nand_readback[i])
+        kernel_test_halt("MTD NAND: page verification mismatch");
+    if(dnl_vfs_ioctl(1u,(int)nand_fd,0xc0104d03u,&oob)!=0||oob.length!=4u)
+        kernel_test_halt("MTD NAND: MEMWRITEOOB failed");
+    oob.ptr=(uintptr_t)oob_read;
+    if(dnl_vfs_ioctl(1u,(int)nand_fd,0xc0104d04u,&oob)!=0||oob.length!=4u)
+        kernel_test_halt("MTD NAND: MEMREADOOB failed");
+    for(size_t i=0;i<4;i++)if(oob_read[i]!=oob_write[i])
+        kernel_test_halt("MTD NAND: OOB readback mismatch");
+    int64_t nand_bad=0;
+    if(dnl_vfs_ioctl(1u,(int)nand_fd,0x40084d0cu,&nand_bad)!=0||
+       dnl_vfs_ioctl(1u,(int)nand_fd,0x40084d0bu,&nand_bad)!=1)
+        kernel_test_halt("MTD NAND: bad-block management failed");
+    if(dnl_vfs_close(1u,(int)nand_fd)!=0)
+        kernel_test_halt("MTD NAND: close failed");
+    dnl_mtd_device_t *nand_parent=dnl_mtd_find("ramnand0");
+    if(!nand_parent||dnl_mtd_add_partition(nand_parent,"ramnand-data",32768u,32768u)!=0)
+        kernel_test_halt("MTD: partition registration failed");
+    int64_t part_fd=dnl_vfs_open(1u,"/dev/ramnand-data",DNL_VFS_O_RDONLY,0u);
+    dnl_mtd_info_user_t part_info;
+    if(part_fd<3||dnl_vfs_ioctl(1u,(int)part_fd,0x80204d01u,&part_info)!=0||
+       part_info.size!=32768u||dnl_vfs_close(1u,(int)part_fd)!=0||
+       dnl_mtd_del_partition("ramnand-data")!=0)
+        kernel_test_halt("MTD: partition read-only view or removal failed");
+    dnl_mtd_put(nand_parent);
+    serial_write("MTD: NOR/NAND VFS, Linux geometry/erase/bad-block/OOB ioctls, partition views and flash semantics passed\n");
 }
 
 static void process_self_test(void) {
