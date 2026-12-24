@@ -28,7 +28,7 @@ fi
 UAPI_DIR="${ROOT}/build/musl-uapi"
 rm -rf "${UAPI_DIR}"
 mkdir -p "${UAPI_DIR}"
-for d in /usr/include/linux /usr/include/asm-generic /usr/include/mtd; do
+for d in /usr/include/linux /usr/include/asm-generic; do
     [[ -d "${d}" ]] && ln -s "${d}" "${UAPI_DIR}/$(basename "${d}")"
 done
 for d in /usr/include/x86_64-linux-gnu/asm /usr/include/asm; do
@@ -37,6 +37,8 @@ for d in /usr/include/x86_64-linux-gnu/asm /usr/include/asm; do
         break
     fi
 done
+# Supply the project-maintained Linux MTD userspace ABI headers.
+ln -s "${ROOT}/kernel/include/uapi/mtd" "${UAPI_DIR}/mtd"
 
 cd "${WORK}"
 make distclean >/dev/null 2>&1 || true
