@@ -677,6 +677,12 @@ static int64_t linux_sys_ioctl(uint64_t fd, uint64_t req, uint64_t arg) {
                 if (result<0) return result;
                 if (nested_read && copy_to_user(s,nested,oob_data,length)!=0)
                     return -14;
+                /* Restore the userspace pointer in the returned ABI struct;
+                 * never disclose the temporary kernel-stack address. */
+                if (nr==3u||nr==4u)
+                    *(uintptr_t*)(void*)(payload+8)=(uintptr_t)nested;
+                else
+                    *(uint64_t*)(void*)(payload+16)=nested;
                 if (copy_to_user(s,arg,payload,size)!=0) return -14;
                 return result;
             }
