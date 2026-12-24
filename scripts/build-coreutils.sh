@@ -69,9 +69,9 @@ cat > "${COMPAT_DIR}/musl-coreutils.h" <<'EOF'
 EOF
 
 # Keep forced inclusion out of Make's CFLAGS expansion.
-cat > "${COMPAT_DIR}/musl-coreutils-cc" <<'EOF'
+cat > "${COMPAT_DIR}/musl-coreutils-cc" <<EOF
 #!/usr/bin/env bash
-exec musl-gcc -include "${COMPAT_DIR}/musl-coreutils.h" "$@"
+exec musl-gcc -include "${COMPAT_DIR}/musl-coreutils.h" "\$@"
 EOF
 chmod 0755 "${COMPAT_DIR}/musl-coreutils-cc"
 
