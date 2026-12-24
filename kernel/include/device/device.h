@@ -34,6 +34,7 @@ typedef struct {
     int64_t (*write)(dnl_device_t *device, uint64_t offset,
                      const void *buffer, uint64_t length);
     int (*control)(dnl_device_t *device, uint32_t command, void *argument);
+    uint64_t (*get_size)(dnl_device_t *device);
 } dnl_device_ops_t;
 
 struct dnl_device {
