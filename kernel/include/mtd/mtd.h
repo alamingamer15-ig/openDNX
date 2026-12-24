@@ -7,6 +7,7 @@
 
 #define DNL_MTD_NAME_MAX 31u
 #define DNL_MTD_MAX_DEVICES 16u
+#define DNL_MTD_MAX_PARTITIONS 16u
 #define DNL_MTD_MAGIC 0x4d54444eu
 
 #define DNL_MTD_TYPE_RAM       1u
@@ -62,6 +63,7 @@ struct dnl_mtd_device {
     uint32_t flags;
     uint32_t registered;
     uint32_t ecc_corrected, ecc_failed, ecc_badblocks, ecc_bbtblocks;
+    uint32_t child_count;
 };
 
 int dnl_mtd_init(dnl_mtd_device_t *mtd, const char *name,
@@ -71,6 +73,9 @@ int dnl_mtd_init(dnl_mtd_device_t *mtd, const char *name,
                  uint32_t type, uint32_t flags);
 int dnl_mtd_register(dnl_mtd_device_t *mtd);
 int dnl_mtd_unregister(dnl_mtd_device_t *mtd);
+int dnl_mtd_add_partition(dnl_mtd_device_t *parent,const char *name,
+                          uint64_t offset,uint64_t size);
+int dnl_mtd_del_partition(const char *name);
 dnl_mtd_device_t *dnl_mtd_find(const char *name);
 void dnl_mtd_put(dnl_mtd_device_t *mtd);
 int dnl_mtd_read(dnl_mtd_device_t *mtd, uint64_t from, size_t length,
