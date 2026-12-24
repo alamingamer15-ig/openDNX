@@ -655,6 +655,32 @@ static int64_t linux_sys_ioctl(uint64_t fd, uint64_t req, uint64_t arg) {
         if (size > sizeof(payload)) return -22;
         if (((req >> 8) & 0xffu) == (uint64_t)'M') {
             uint32_t nr=(uint32_t)(req & 0xffu);
+            if ((nr==24u&&size==48u)||(nr==26u&&size==64u)) {
+                if(!arg||copy_from_user(s,payload,arg,size)!=0)return -14;
+                uint64_t data_len=*(uint64_t*)(void*)(payload+8);
+                uint64_t oob_len=*(uint64_t*)(void*)(payload+16);
+                uint64_t data_user=*(uint64_t*)(void*)(payload+24);
+                uint64_t oob_user=*(uint64_t*)(void*)(payload+32);
+                if(data_len>4096u||oob_len>4096u||
+                   (data_len&&!data_user)||(oob_len&&!oob_user)||
+                   (!data_user&&!oob_user))return -22;
+                if(nr==24u){
+                    if(data_len&&copy_from_user(s,oob_data,data_user,(size_t)data_len)!=0)return -14;
+                    if(oob_len&&copy_from_user(s,oob_data+2048u,oob_user,(size_t)oob_len)!=0)return -14;
+                }
+                if(data_user)*(uint64_t*)(void*)(payload+24)=(uint64_t)(uintptr_t)oob_data;
+                if(oob_user)*(uint64_t*)(void*)(payload+32)=(uint64_t)(uintptr_t)(oob_data+2048u);
+                int64_t result=dnl_vfs_ioctl(process_current_pid(),(int)fd,(uint32_t)req,payload);
+                if(result<0)return result;
+                if(nr==26u){
+                    if(data_len&&copy_to_user(s,data_user,oob_data,(size_t)data_len)!=0)return -14;
+                    if(oob_len&&copy_to_user(s,oob_user,oob_data+2048u,(size_t)oob_len)!=0)return -14;
+                }
+                *(uint64_t*)(void*)(payload+24)=data_user;
+                *(uint64_t*)(void*)(payload+32)=oob_user;
+                if(copy_to_user(s,arg,payload,size)!=0)return -14;
+                return result;
+            }
             if ((nr==3u&&size==16u)||(nr==4u&&size==16u)||
                 (nr==21u&&size==24u)||(nr==22u&&size==24u)) {
                 if (!arg || copy_from_user(s,payload,arg,size)!=0) return -14;
