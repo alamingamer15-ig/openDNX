@@ -27,6 +27,21 @@ if [[ ! -d "${WORK}" ]]; then
     mv "${ROOT}/build/coreutils-${VERSION}" "${WORK}"
 fi
 
+# musl-tools on Debian/Ubuntu does not expose Linux UAPI headers in its include path.
+# Symlink only linux/, asm-generic/, and asm/ (never glibc headers) and pass via -idirafter.
+UAPI_DIR="${ROOT}/build/musl-uapi"
+rm -rf "${UAPI_DIR}"
+mkdir -p "${UAPI_DIR}"
+for d in /usr/include/linux /usr/include/asm-generic; do
+    [[ -d "${d}" ]] && ln -s "${d}" "${UAPI_DIR}/$(basename "${d}")"
+done
+for d in /usr/include/x86_64-linux-gnu/asm /usr/include/asm; do
+    if [[ -d "${d}" ]]; then
+        ln -s "${d}" "${UAPI_DIR}/asm"
+        break
+    fi
+done
+
 cd "${WORK}"
 if [[ -f Makefile ]]; then
     make distclean >/dev/null 2>&1 || true
@@ -35,7 +50,7 @@ fi
 # stdbuf requires libstdbuf.so (incompatible with static linking).
 FORCE_UNSAFE_CONFIGURE=1 ./configure \
     CC=musl-gcc \
-    CFLAGS="-O2 -fno-pie" \
+    CFLAGS="-O2 -fno-pie -idirafter ${UAPI_DIR}" \
     LDFLAGS="-no-pie -static -Wl,-Ttext-segment=0x100000000" \
     --disable-nls \
     --enable-single-binary=symlinks \
