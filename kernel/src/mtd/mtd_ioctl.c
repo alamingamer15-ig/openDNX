@@ -1,21 +1,16 @@
 #include "mtd/mtd.h"
 
-#define MTD_IOC_NRBITS 8u
-#define MTD_IOC_TYPEBITS 8u
-#define MTD_IOC_SIZEBITS 14u
-#define MTD_IOC_DIRBITS 2u
-#define MTD_IOC_NRSHIFT 0u
-#define MTD_IOC_TYPESHIFT 8u
-#define MTD_IOC_SIZESHIFT 16u
-#define MTD_IOC_DIRSHIFT 30u
-#define MTD_IOC_WRITE 1u
-#define MTD_IOC_READ 2u
-#define MTD_IOC(dir,type,nr,size) (((dir)<<MTD_IOC_DIRSHIFT)|((type)<<MTD_IOC_TYPESHIFT)|((nr)<<MTD_IOC_NRSHIFT)|((size)<<MTD_IOC_SIZESHIFT))
-#define MTD_IOR(type,nr,obj) MTD_IOC(MTD_IOC_READ,(type),(nr),sizeof(obj))
-#define MTD_IOW(type,nr,obj) MTD_IOC(MTD_IOC_WRITE,(type),(nr),sizeof(obj))
+#define MTD_IOC(dir,type,nr,size) (((dir)<<30)|((type)<<8)|(nr)|((size)<<16))
+#define MTD_IOR(type,nr,obj) MTD_IOC(2u,(type),(nr),sizeof(obj))
+#define MTD_IOW(type,nr,obj) MTD_IOC(1u,(type),(nr),sizeof(obj))
+#define MTD_IOWR(type,nr,obj) MTD_IOC(3u,(type),(nr),sizeof(obj))
 #define MTD_IO(type,nr) MTD_IOC(0u,(type),(nr),0u)
 
-typedef struct { uint64_t start, length; } dnl_mtd_erase_info_user64_t;
+typedef struct { uint64_t start,length; } erase64_t;
+typedef struct { uint32_t offset,erasesize,numblocks,regionindex; } region_info_t;
+typedef struct { uint32_t corrected,failed,badblocks,bbtblocks; } ecc_stats_t;
+typedef struct { uint32_t useecc,eccbytes,oobfree[8][2],eccpos[32]; } oob_info_t;
+typedef struct { uint32_t eccbytes,eccpos[64],oobavail,oobfree[8][2]; } ecc_layout_t;
 
 static void fill_info(const dnl_mtd_device_t *mtd,dnl_mtd_info_user_t *info) {
     info->type=(uint8_t)mtd->type;
@@ -36,29 +31,82 @@ int dnl_mtd_ioctl(dnl_mtd_device_t *mtd,uint32_t command,void *argument) {
         return 0;
     }
     if(command==MTD_IOW('M',2,dnl_mtd_erase_info_user_t)) {
-        const dnl_mtd_erase_info_user_t *e=(const dnl_mtd_erase_info_user_t*)argument;
+        const dnl_mtd_erase_info_user_t *e=argument;
         if(!e)return -14;
         return dnl_mtd_erase(mtd,e->start,e->length);
     }
-    if(command==MTD_IOW('M',20,dnl_mtd_erase_info_user64_t)) {
-        const dnl_mtd_erase_info_user64_t *e=(const dnl_mtd_erase_info_user64_t*)argument;
+    if(command==MTD_IOW('M',20,erase64_t)) {
+        const erase64_t *e=argument;
         if(!e)return -14;
         return dnl_mtd_erase(mtd,e->start,e->length);
     }
-    if(command==MTD_IOW('M',11,int64_t)) {
-        const int64_t *address=(const int64_t*)argument;
+    if(command==MTD_IOW('M',11,int64_t)||
+       command==MTD_IOW('M',12,int64_t)) {
+        const int64_t *address=argument;
         if(!address||*address<0)return -14;
-        return dnl_mtd_is_bad(mtd,(uint64_t)*address);
+        return command==MTD_IOW('M',11,int64_t)
+            ? dnl_mtd_is_bad(mtd,(uint64_t)*address)
+            : dnl_mtd_mark_bad(mtd,(uint64_t)*address);
     }
-    if(command==MTD_IOW('M',12,int64_t)) {
-        const int64_t *address=(const int64_t*)argument;
-        if(!address||*address<0)return -14;
-        return dnl_mtd_mark_bad(mtd,(uint64_t)*address);
+    if(command==MTD_IOR('M',7,int)) {
+        if(!argument)return -14;
+        *(int*)argument=1;
+        return 0;
     }
-    /* The legacy per-file mode ioctl takes its mode as the scalar third
-     * syscall argument, not a pointer. Until per-open RAW/OTP state is
-     * implemented, accept only the normal ECC-enabled mode. */
-    if(command==MTD_IO('M',19))
+    if(command==MTD_IOWR('M',8,region_info_t)) {
+        region_info_t *region=argument;
+        if(!region)return -14;
+        if(region->regionindex!=0)return -22;
+        region->offset=0;
+        region->erasesize=mtd->erasesize;
+        region->numblocks=mtd->erasesize?(uint32_t)(mtd->size/mtd->erasesize):0;
+        return 0;
+    }
+    if(command==MTD_IOR('M',18,ecc_stats_t)) {
+        if(!argument)return -14;
+        *(ecc_stats_t*)argument=(ecc_stats_t){
+            .corrected=mtd->ecc_corrected,.failed=mtd->ecc_failed,
+            .badblocks=mtd->ecc_badblocks,.bbtblocks=mtd->ecc_bbtblocks
+        };
+        return 0;
+    }
+    if(command==MTD_IOR('M',10,oob_info_t)||
+       command==MTD_IOR('M',17,ecc_layout_t)) {
+        if(!argument)return -14;
+        if(mtd->oobsize)return -95;
+        if(command==MTD_IOR('M',10,oob_info_t))
+            *(oob_info_t*)argument=(oob_info_t){0};
+        else
+            *(ecc_layout_t*)argument=(ecc_layout_t){0};
+        return 0;
+    }
+    if(command==MTD_IOR('M',23,dnl_mtd_erase_info_user_t)) {
+        const dnl_mtd_erase_info_user_t *range=argument;
+        if(!range)return -14;
+        if(range->start>mtd->size||range->length>mtd->size-range->start)
+            return -22;
+        return 0; /* No lock operation is implemented by this device. */
+    }
+    if(command==MTD_IO('M',19)) {
+        /* This interface has per-open descriptor state. Only normal mode is
+         * valid for this first implementation; VFS owns that state. */
         return (uintptr_t)argument==0u?0:-22;
+    }
+    if(command==MTD_IOW('M',5,dnl_mtd_erase_info_user_t)||
+       command==MTD_IOW('M',6,dnl_mtd_erase_info_user_t))
+        return -95;
+    if(command==MTD_IOWR('M',3,uint8_t[16])||
+       command==MTD_IOWR('M',4,uint8_t[16])||
+       command==MTD_IOWR('M',21,uint8_t[24])||
+       command==MTD_IOWR('M',22,uint8_t[24])||
+       command==MTD_IOWR('M',24,uint8_t[48])||
+       command==MTD_IOWR('M',26,uint8_t[64]))
+        return -95; /* OOB-capable NAND callbacks are required for these. */
+    if(command==MTD_IOW('M',25,uint8_t[12])||
+       command==MTD_IOR('M',13,int)||
+       command==MTD_IOW('M',14,int)||
+       command==MTD_IOW('M',15,uint8_t[12])||
+       command==MTD_IOR('M',16,uint8_t[12]))
+        return -95; /* OTP is not present on generic NOR/NAND devices. */
     return -25;
 }
