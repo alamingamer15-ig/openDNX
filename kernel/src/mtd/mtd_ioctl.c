@@ -11,6 +11,8 @@ typedef struct { uint32_t offset,erasesize,numblocks,regionindex; } region_info_
 typedef struct { uint32_t corrected,failed,badblocks,bbtblocks; } ecc_stats_t;
 typedef struct { uint32_t useecc,eccbytes,oobfree[8][2],eccpos[32]; } oob_info_t;
 typedef struct { uint32_t eccbytes,eccpos[64],oobavail,oobfree[8][2]; } ecc_layout_t;
+typedef struct { uint32_t start,length; uintptr_t ptr; } oob_buf_t;
+typedef struct { uint64_t start; uint32_t pad,length; uint64_t usr_ptr; } oob_buf64_t;
 
 static void fill_info(const dnl_mtd_device_t *mtd,dnl_mtd_info_user_t *info) {
     info->type=(uint8_t)mtd->type;
@@ -62,6 +64,30 @@ int dnl_mtd_ioctl(dnl_mtd_device_t *mtd,uint32_t command,void *argument) {
         region->numblocks=mtd->erasesize?(uint32_t)(mtd->size/mtd->erasesize):0;
         return 0;
     }
+    if(command==MTD_IOWR('M',3,oob_buf_t)||command==MTD_IOWR('M',4,oob_buf_t)) {
+        oob_buf_t *oob=argument;
+        if(!oob||!oob->ptr||!oob->length||oob->length>4096u)return -22;
+        uint64_t page=(uint64_t)oob->start-(oob->start%mtd->writesize);
+        uint32_t offset=oob->start%mtd->writesize;
+        size_t done=0;
+        int rc=command==MTD_IOWR('M',4,oob_buf_t)
+            ?dnl_mtd_read_oob(mtd,page,offset,oob->length,&done,(void*)oob->ptr)
+            :dnl_mtd_write_oob(mtd,page,offset,oob->length,&done,(const void*)oob->ptr);
+        oob->length=(uint32_t)done;
+        return rc;
+    }
+    if(command==MTD_IOWR('M',21,oob_buf64_t)||command==MTD_IOWR('M',22,oob_buf64_t)) {
+        oob_buf64_t *oob=argument;
+        if(!oob||!oob->usr_ptr||!oob->length||oob->length>4096u)return -22;
+        uint64_t page=oob->start-(oob->start%mtd->writesize);
+        uint32_t offset=(uint32_t)(oob->start%mtd->writesize);
+        size_t done=0;
+        int rc=command==MTD_IOWR('M',22,oob_buf64_t)
+            ?dnl_mtd_read_oob(mtd,page,offset,oob->length,&done,(void*)(uintptr_t)oob->usr_ptr)
+            :dnl_mtd_write_oob(mtd,page,offset,oob->length,&done,(const void*)(uintptr_t)oob->usr_ptr);
+        oob->length=(uint32_t)done;
+        return rc;
+    }
     if(command==MTD_IOR('M',18,ecc_stats_t)) {
         if(!argument)return -14;
         *(ecc_stats_t*)argument=(ecc_stats_t){
@@ -95,13 +121,9 @@ int dnl_mtd_ioctl(dnl_mtd_device_t *mtd,uint32_t command,void *argument) {
     if(command==MTD_IOW('M',5,dnl_mtd_erase_info_user_t)||
        command==MTD_IOW('M',6,dnl_mtd_erase_info_user_t))
         return -95;
-    if(command==MTD_IOWR('M',3,uint8_t[16])||
-       command==MTD_IOWR('M',4,uint8_t[16])||
-       command==MTD_IOWR('M',21,uint8_t[24])||
-       command==MTD_IOWR('M',22,uint8_t[24])||
-       command==MTD_IOWR('M',24,uint8_t[48])||
+    if(command==MTD_IOWR('M',24,uint8_t[48])||
        command==MTD_IOWR('M',26,uint8_t[64]))
-        return -95; /* OOB-capable NAND callbacks are required for these. */
+        return -95; /* The generic vectored MEMREAD/MEMWRITE path is not wired yet. */
     if(command==MTD_IOW('M',25,uint8_t[12])||
        command==MTD_IOR('M',13,int)||
        command==MTD_IOW('M',14,int)||
