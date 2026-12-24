@@ -32,6 +32,7 @@
 #include "sync/spinlock.h"
 #include "sync/rwlock.h"
 #include "fs/vfs.h"
+#include "mtd/mtd.h"
 #include "fs/initramfs.h"
 #include "drivers/ata_pio.h"
 #include "drivers/virtio_blk.h"
@@ -902,10 +903,71 @@ static uint64_t build_process_test_elf(void) {
     return sizeof(process_test_elf_image);
 }
 
+static void mtd_vfs_self_test(void) {
+    /* Linux x86_64 MTD ioctl encodings from include/uapi/mtd/mtd-abi.h. */
+    const uint32_t memgetinfo = 0x80204d01u;
+    const uint32_t memerase = 0x40084d02u;
+    const uint32_t memgetbadblock = 0x40084d0bu;
+    const uint32_t memsetbadblock = 0x40084d0cu;
+    int64_t fd = dnl_vfs_open(1u, "/dev/ramflash0",
+                              DNL_VFS_O_RDWR, 0u);
+    dnl_mtd_info_user_t info;
+    dnl_mtd_erase_info_user_t erase = {0u, 4096u};
+    uint8_t pattern[16], verify[16], erased[16], illegal[16];
+    for (size_t i = 0; i < sizeof(pattern); ++i) {
+        pattern[i] = (uint8_t)(0xa0u + i);
+        illegal[i] = 0xffu;
+        erased[i] = 0xffu;
+    }
+    if (fd < 3 ||
+        dnl_vfs_ioctl(1u, (int)fd, memgetinfo, &info) != 0 ||
+        info.type != DNL_MTD_TYPE_NOR || info.size != 256u * 1024u ||
+        info.erasesize != 4096u || info.writesize != 1u)
+        kernel_test_halt("MTD: /dev registration or MEMGETINFO failed");
+    if (dnl_vfs_ioctl(1u, (int)fd, memerase, &erase) != 0 ||
+        dnl_vfs_write(1u, (int)fd, pattern, sizeof(pattern)) !=
+            (int64_t)sizeof(pattern) ||
+        dnl_vfs_lseek(1u, (int)fd, 0, 0) != 0 ||
+        dnl_vfs_read(1u, (int)fd, verify, sizeof(verify)) !=
+            (int64_t)sizeof(verify))
+        kernel_test_halt("MTD: character-device read/write/erase failed");
+    for (size_t i = 0; i < sizeof(pattern); ++i)
+        if (verify[i] != pattern[i])
+            kernel_test_halt("MTD: flash data verification failed");
+    if (dnl_vfs_lseek(1u, (int)fd, 0, 0) != 0 ||
+        dnl_vfs_write(1u, (int)fd, illegal, sizeof(illegal)) != -5)
+        kernel_test_halt("MTD: NOR 0-to-1 programming rule was not enforced");
+    if (dnl_vfs_ioctl(1u, (int)fd, memerase, &erase) != 0 ||
+        dnl_vfs_lseek(1u, (int)fd, 0, 0) != 0 ||
+        dnl_vfs_read(1u, (int)fd, verify, sizeof(verify)) !=
+            (int64_t)sizeof(verify))
+        kernel_test_halt("MTD: erase/readback failed");
+    for (size_t i = 0; i < sizeof(erased); ++i)
+        if (verify[i] != erased[i])
+            kernel_test_halt("MTD: erase did not restore 0xff");
+    int64_t bad_address = 4096;
+    if (dnl_vfs_ioctl(1u, (int)fd, memsetbadblock, &bad_address) != 0 ||
+        dnl_vfs_ioctl(1u, (int)fd, memgetbadblock, &bad_address) != 1 ||
+        erase.start != 0u)
+        kernel_test_halt("MTD: bad-block ioctls failed");
+    erase.start = 4096u;
+    if (dnl_vfs_ioctl(1u, (int)fd, memerase, &erase) != -5)
+        kernel_test_halt("MTD: erase did not reject a marked bad block");
+    dnl_linux_stat_t status;
+    if (dnl_vfs_fstat(1u, (int)fd, &status) != 0 ||
+        (status.st_mode & 0170000u) != 0020000u ||
+        dnl_vfs_stat(1u, "/dev/ramflash0", &status) != 0 ||
+        (status.st_mode & 0170000u) != 0020000u ||
+        dnl_vfs_close(1u, (int)fd) != 0)
+        kernel_test_halt("MTD: character-device stat/close failed");
+    serial_write("MTD: /dev VFS, Linux info/erase/bad-block ioctls, NOR programming rules and readback passed\n");
+}
+
 static void process_self_test(void) {
     process_test_terminated = 0;
     if (process_init() != 0)
         kernel_test_halt("Process: initialization failed");
+    mtd_vfs_self_test();
     if (root_ext2.mounted && dnl_vfs_mount_ext2(&root_ext2) == 0) {
         serial_write("VFS: ext2 filesystem mounted for persistent file access\n");
         static const char expected_disk_text[] = "openDNX ext2 VFS test\n";
