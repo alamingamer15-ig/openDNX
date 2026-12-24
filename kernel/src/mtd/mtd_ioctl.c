@@ -1,5 +1,5 @@
 #include "mtd/mtd.h"
-#include "mtd/mtd-abi.h"
+#include <limits.h>
 
 #define MTD_IOC_NRBITS 8u
 #define MTD_IOC_TYPEBITS 8u
@@ -21,7 +21,7 @@
 #define MTD_IO(type, nr) MTD_IOC(0u, (type), (nr), 0u)
 
 static void fill_info(const dnl_mtd_device_t *mtd,
-                      struct mtd_info_user *info) {
+                      dnl_mtd_info_user_t *info) {
     info->type = (uint8_t)mtd->type;
     info->flags = mtd->flags;
     info->size = (uint32_t)mtd->size;
@@ -34,14 +34,14 @@ static void fill_info(const dnl_mtd_device_t *mtd,
 int dnl_mtd_ioctl(dnl_mtd_device_t *mtd, uint32_t command, void *argument) {
     if (!mtd || !mtd->registered)
         return -19;
-    if (command == MTD_IOR('M', 1, struct mtd_info_user)) {
+    if (command == MTD_IOR('M', 1, dnl_mtd_info_user_t)) {
         if (!argument || mtd->size > UINT32_MAX)
             return -14;
         fill_info(mtd, argument);
         return 0;
     }
-    if (command == MTD_IOW('M', 2, struct erase_info_user)) {
-        const struct erase_info_user *erase = argument;
+    if (command == MTD_IOW('M', 2, dnl_mtd_erase_info_user_t)) {
+        const dnl_mtd_erase_info_user_t *erase = argument;
         if (!erase)
             return -14;
         return dnl_mtd_erase(mtd, erase->start, erase->length);
