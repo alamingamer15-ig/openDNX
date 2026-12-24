@@ -1,6 +1,7 @@
 #include "fs/vfs.h"
 #include "sched/task.h"
 #include "fs/ext2.h"
+#include "device/device.h"
 /* The VFS currently has two backing stores: a bounded in-memory namespace
  * (NODE_*) and a mounted ext2 volume (disk_fs). Disk nodes are opened as
  * kind==2 file descriptions; RAM nodes and pipes use the other kinds. */
@@ -24,7 +25,7 @@ typedef struct {
  char name[NAME_MAX+1u];
  uint8_t data[DATA_MAX];
 } node_t;
-typedef struct { uint8_t used,refs; uint16_t node; uint32_t flags; uint64_t offset; uint8_t kind,pipe_index,pipe_end,reserved; dnl_ext2_inode_t ext2_inode; uint32_t ext2_number; } file_t;
+typedef struct { uint8_t used,refs; uint16_t node; uint32_t flags; uint64_t offset; uint8_t kind,pipe_index,pipe_end,reserved; dnl_ext2_inode_t ext2_inode; uint32_t ext2_number; dnl_device_t *device; } file_t;
 typedef struct { uint8_t used,refs; uint16_t reserved; uint32_t readers,writers; uint64_t head,tail; uint8_t data[PIPE_CAPACITY]; } pipe_t;
 typedef struct { uint8_t used; uint64_t pid; uint16_t mask; uint32_t uid,gid; int16_t fds[FD_MAX]; } proc_fds_t;
 typedef struct __attribute__((packed)) {
@@ -174,6 +175,8 @@ static void file_release(int i){
    if(f->pipe_end==1&&p->writers)p->writers--;
    if(p->refs&&--p->refs==0)zero(p,sizeof(*p));
   }}
+ }else if(f->kind==3){
+  if(f->device){if(f->device->ops&&f->device->ops->close)(void)f->device->ops->close(f->device);dnl_device_put(f->device);}
  }else if(f->kind!=2){
   node_t *n=node(f->node);if(n&&n->open_refs)n->open_refs--;
   if(n&&!n->linked&&!n->open_refs)zero(n,sizeof(*n));
@@ -199,6 +202,28 @@ int64_t dnl_vfs_openat(uint64_t pid,int dirfd,const char *path,uint32_t flags,ui
  uint64_t f=lock_fs();proc_fds_t *p=proc(pid);if(!p){unlock_fs(f);return -24;}
  int base=0;
  if(path[0]!='/'&&dirfd!=-100){file_t *df=get_file(p,dirfd);if(!df){unlock_fs(f);return -9;}node_t *dn=df->kind?0:node(df->node);if(!dn||dn->type!=NODE_DIR){unlock_fs(f);return -20;}base=df->node;}
+ /* Character devices registered with the device core are exposed as
+  * /dev/<device-name>. Keep a reference for the lifetime of the open-file
+  * description so unregister cannot invalidate an active descriptor. */
+ if(path[0]=='/'&&path[1]=='d'&&path[2]=='e'&&path[3]=='v'&&path[4]=='/'){
+  const char *name=path+5;int valid=name[0]!=0;
+  for(size_t k=0;name[k];++k)if(name[k]=='/'||k>DNL_DEVICE_NAME_MAX)valid=0;
+  dnl_device_t *dev=valid?dnl_device_find_ref(name):0;
+  if(dev){
+   if(dev->device_class!=DNL_DEVICE_CLASS_CHARACTER||!dev->ops||
+      ((flags&3)!=DNL_VFS_O_RDONLY&&!(dev->ops->write))||
+      ((flags&3)!=DNL_VFS_O_WRONLY&&!(dev->ops->read))){
+    dnl_device_put(dev);unlock_fs(f);return -13;
+   }
+   if(dev->ops->open&&dev->ops->open(dev,flags)!=0){dnl_device_put(dev);unlock_fs(f);return -13;}
+   int fd=-1,fi=-1;for(int k=3;k<(int)FD_MAX;k++)if(p->fds[k]<0){fd=k;break;}
+   for(unsigned k=0;k<FILE_MAX;k++)if(!files[k].used){fi=(int)k;break;}
+   if(fd<0||fi<0){if(dev->ops->close)(void)dev->ops->close(dev);dnl_device_put(dev);unlock_fs(f);return -24;}
+   file_t *of=&files[fi];zero(of,sizeof(*of));of->used=1;of->refs=1;
+   of->kind=3;of->flags=flags;of->device=dev;p->fds[fd]=(int16_t)fi;
+   unlock_fs(f);return fd;
+  }
+ }
  int ix=resolve_from(p,base,path);
  dnl_ext2_inode_t disk_inode;uint32_t disk_ino=0;int disk_file=0,created_disk=0;
  if(ix==-2&&disk_fs&&path[0]=='/'){
@@ -256,6 +281,7 @@ int64_t dnl_vfs_openat(uint64_t pid,int dirfd,const char *path,uint32_t flags,ui
 }
 int64_t dnl_vfs_open(uint64_t pid,const char *path,uint32_t flags,uint32_t mode){return dnl_vfs_openat(pid,-100,path,flags,mode);}
 int dnl_vfs_close(uint64_t pid,int fd){uint64_t f=lock_fs();proc_fds_t *p=proc(pid);file_t *of=get_file(p,fd);if(!of){unlock_fs(f);return -9;}int i=p->fds[fd];p->fds[fd]=-1;file_release(i);unlock_fs(f);return 0;}
+int64_t dnl_vfs_ioctl(uint64_t pid,int fd,uint32_t command,void *argument){uint64_t f=lock_fs();file_t *of=get_file(proc(pid),fd);if(!of){unlock_fs(f);return -9;}if(of->kind!=3||!of->device||!of->device->ops||!of->device->ops->control){unlock_fs(f);return -25;}dnl_device_t *dev=of->device;unlock_fs(f);return dev->ops->control(dev,command,argument);}
 /* Pipe reads may sleep and retry when empty; regular-file reads advance the
  * shared open-file offset only by the number of bytes actually returned. */
 int64_t dnl_vfs_read(uint64_t pid,int fd,void *buf,size_t count){
@@ -273,6 +299,7 @@ int64_t dnl_vfs_read(uint64_t pid,int fd,void *buf,size_t count){
    if(scheduler_sleep_ticks(1u)!=0)scheduler_yield();continue;
   }
   if(of->kind==2){int64_t got=dnl_ext2_read(disk_fs,&of->ext2_inode,of->offset,buf,count);if(got>0)of->offset+=(uint64_t)got;unlock_fs(f);return got;}
+  if(of->kind==3){dnl_device_t *dev=of->device;uint64_t off=of->offset;unlock_fs(f);if(!dev||!dev->ops||!dev->ops->read)return -9;int64_t got=dev->ops->read(dev,off,buf,count);if(got>0){uint64_t lf=lock_fs();proc_fds_t *pp=proc(pid);file_t *again=get_file(pp,fd);if(again&&again->device==dev)again->offset+=(uint64_t)got;unlock_fs(lf);}return got;}
   node_t *n=node(of->node);if(!n||n->type==NODE_DIR){unlock_fs(f);return -21;}
   if(of->offset>=n->size){unlock_fs(f);return 0;}
   size_t len=count;if(len>n->size-of->offset)len=(size_t)(n->size-of->offset);
@@ -296,6 +323,7 @@ int64_t dnl_vfs_write(uint64_t pid,int fd,const void *buf,size_t count){
    if(scheduler_sleep_ticks(1u)!=0)scheduler_yield();continue;
   }
   if(of->kind==2){if(of->flags&DNL_VFS_O_APPEND)of->offset=of->ext2_inode.size;int64_t wrote=dnl_ext2_write(disk_fs,&of->ext2_inode,of->ext2_number,of->offset,buf,count);if(wrote>0)of->offset+=(uint64_t)wrote;unlock_fs(f);return wrote;}
+  if(of->kind==3){dnl_device_t *dev=of->device;uint64_t off=of->offset;unlock_fs(f);if(!dev||!dev->ops||!dev->ops->write)return -9;int64_t wrote=dev->ops->write(dev,off,buf,count);if(wrote>0){uint64_t lf=lock_fs();proc_fds_t *pp=proc(pid);file_t *again=get_file(pp,fd);if(again&&again->device==dev)again->offset+=(uint64_t)wrote;unlock_fs(lf);}return wrote;}
   node_t *n=node(of->node);if(!n||n->type==NODE_DIR){unlock_fs(f);return -21;}
   if(of->flags&DNL_VFS_O_APPEND)of->offset=n->size;
   if(of->offset>=DATA_MAX){unlock_fs(f);return -28;}
