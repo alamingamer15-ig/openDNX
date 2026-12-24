@@ -183,13 +183,24 @@ static int partition_mark_bad(dnl_mtd_device_t *mtd,uint64_t address) {
     if(!part||!part->used||address>=mtd->size)return -22;
     return dnl_mtd_mark_bad(part->parent,part->offset+address);
 }
+static int partition_read_oob(dnl_mtd_device_t *mtd,uint64_t from,uint32_t offset,size_t length,size_t *done,void *buffer) {
+    mtd_partition_t *part=mtd?(mtd_partition_t*)mtd->priv:0;
+    if(!part||!part->used||from>mtd->size||from>=mtd->size)return -22;
+    return dnl_mtd_read_oob(part->parent,part->offset+from,offset,length,done,buffer);
+}
+static int partition_write_oob(dnl_mtd_device_t *mtd,uint64_t to,uint32_t offset,size_t length,size_t *done,const void *buffer) {
+    mtd_partition_t *part=mtd?(mtd_partition_t*)mtd->priv:0;
+    if(!part||!part->used||to>=mtd->size)return -22;
+    return dnl_mtd_write_oob(part->parent,part->offset+to,offset,length,done,buffer);
+}
 static int partition_sync(dnl_mtd_device_t *mtd) {
     mtd_partition_t *part=mtd?(mtd_partition_t*)mtd->priv:0;
     return part&&part->used?dnl_mtd_sync(part->parent):-22;
 }
 static const dnl_mtd_ops_t partition_ops={
     .read=partition_read,.write=partition_write,.erase=partition_erase,
-    .is_bad=partition_is_bad,.mark_bad=partition_mark_bad,.sync=partition_sync
+    .is_bad=partition_is_bad,.mark_bad=partition_mark_bad,.sync=partition_sync,
+    .read_oob=partition_read_oob,.write_oob=partition_write_oob
 };
 int dnl_mtd_add_partition(dnl_mtd_device_t *parent,const char *name,uint64_t offset,uint64_t size) {
     if(!parent||parent->magic!=DNL_MTD_MAGIC||!parent->registered||!name||!size||
