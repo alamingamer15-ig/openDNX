@@ -85,7 +85,8 @@ int dnl_mtd_init(dnl_mtd_device_t *mtd, const char *name,
         return -22;
     if (type != DNL_MTD_TYPE_RAM && type != DNL_MTD_TYPE_ROM &&
         type != DNL_MTD_TYPE_NOR && type != DNL_MTD_TYPE_NAND &&
-        type != DNL_MTD_TYPE_DATAFLASH && type != DNL_MTD_TYPE_UBIVOLUME)
+        type != DNL_MTD_TYPE_DATAFLASH && type != DNL_MTD_TYPE_UBIVOLUME &&
+        type != DNL_MTD_TYPE_MLC_NAND)
         return -22;
     if (dnl_device_init(&mtd->device, name, DNL_DEVICE_CLASS_CHARACTER,
                         &mtd_device_ops, mtd) != 0)
