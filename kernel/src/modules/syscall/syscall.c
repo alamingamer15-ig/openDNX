@@ -650,7 +650,7 @@ static int64_t linux_sys_ioctl(uint64_t fd, uint64_t req, uint64_t arg) {
          * are handled by the individual ioctl implementation, not here. */
         uint32_t direction = (uint32_t)((req >> 30) & 3u);
         uint32_t size = (uint32_t)((req >> 16) & 0x3fffu);
-        uint8_t payload[256];
+        uint8_t payload[512];
         if (size > sizeof(payload)) return -22;
         if (size && (direction & 1u)) {
             if (!arg || copy_from_user(s, payload, arg, size) != 0)
