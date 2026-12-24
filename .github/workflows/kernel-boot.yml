@@ -6,6 +6,8 @@ on:
     paths:
       - 'kernel/**'
       - 'grub/**'
+      - 'modules/**'
+      - 'userspace/**'
       - 'scripts/**'
       - 'Makefile'
       - 'README.md'
@@ -15,6 +17,8 @@ on:
     paths:
       - 'kernel/**'
       - 'grub/**'
+      - 'modules/**'
+      - 'userspace/**'
       - 'scripts/**'
       - 'Makefile'
       - 'README.md'
@@ -42,14 +46,20 @@ jobs:
           sudo apt-get update
           sudo apt-get install --no-install-recommends -y \
             grub-pc-bin grub-efi-amd64-bin grub-common xorriso mtools \
-            qemu-system-x86 ovmf e2fsprogs musl-tools wget
-      - name: Build x86_64 kernel and ISO
+            qemu-system-x86 ovmf e2fsprogs musl-tools linux-libc-dev wget bzip2 xz-utils
+      - name: Build x86_64 kernel, modules, hush initramfs, ISO, and ext2 image
         run: |
-          make kernel iso disk-image
+          make -j"$(nproc)" kernel modules apps busybox coreutils initramfs iso disk-image
           readelf -s build/kernel.elf | grep -q elf64_load_process
           grub-file --is-x86-multiboot2 build/kernel.elf
           readelf -h build/kernel.elf | grep -q 'Advanced Micro Devices X86-64'
+          test -f build/busybox
+          test -f build/coreutils
+          test -f build/initramfs.cpio
+          test -f build/hello_elf.elf
+          ls -lh build/modules/*.ko build/initramfs.cpio build/busybox build/coreutils
           xorriso -indev build/def-not-linux.iso -report_el_torito plain
+          xorriso -indev build/def-not-linux.iso -find / | grep -E 'busybox|coreutils|initramfs\.cpio|hush|hello_elf|\.ko'
       - name: Boot BIOS and UEFI configurations
         run: |
           bash scripts/qemu-smoke-test.sh build/def-not-linux.iso
@@ -64,7 +74,11 @@ jobs:
             build/def-not-linux.iso
             build/disk-ext2.img
             build/busybox
+            build/coreutils
+            build/initramfs.cpio
             build/init.elf
+            build/hello_elf.elf
+            build/modules/*.ko
             build/qemu-serial-*.log
             build/qemu-ext2-serial-boot-*.log
           if-no-files-found: warn
