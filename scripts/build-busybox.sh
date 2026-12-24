@@ -73,8 +73,9 @@ set_config CONFIG_HUSH_JOB n
 set_config CONFIG_HUSH_SAVEHISTORY n
 set_config CONFIG_FEATURE_EDITING n
 set_config CONFIG_FEATURE_SH_STANDALONE y
-# This applet requires MTD userspace headers not shipped by ubuntu-24.04 linux-libc-dev.
-set_config CONFIG_NANDWRITE n
+# The project supplies the Linux MTD UAPI headers; keep both flash utilities enabled.
+set_config CONFIG_NANDWRITE y
+set_config CONFIG_NANDDUMP y
 set_config CONFIG_EXTRA_CFLAGS "\"-fno-pie -idirafter ${UAPI_DIR}\""
 # BusyBox 1.37.0 tc applet fails against Linux 6.8+ UAPI headers (removed TCA_CBQ_*).
 set_config CONFIG_TC n
