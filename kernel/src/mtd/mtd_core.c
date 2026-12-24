@@ -44,6 +44,10 @@ static int64_t mtd_dev_write(dnl_device_t *device, uint64_t offset,
     rc = dnl_mtd_write(mtd, offset, (size_t)length, &done, buffer);
     return rc ? rc : (int64_t)done;
 }
+static uint64_t mtd_dev_size(dnl_device_t *device) {
+    dnl_mtd_device_t *mtd = device ? device->driver_data : 0;
+    return mtd && mtd->magic == DNL_MTD_MAGIC ? mtd->size : 0;
+}
 static int mtd_dev_control(dnl_device_t *device, uint32_t command,
                            void *argument) {
     return dnl_mtd_ioctl(device ? device->driver_data : 0, command, argument);
@@ -53,7 +57,8 @@ static const dnl_device_ops_t mtd_device_ops = {
     .close = mtd_dev_close,
     .read = mtd_dev_read,
     .write = mtd_dev_write,
-    .control = mtd_dev_control
+    .control = mtd_dev_control,
+    .get_size = mtd_dev_size
 };
 
 int dnl_mtd_init(dnl_mtd_device_t *mtd, const char *name,
