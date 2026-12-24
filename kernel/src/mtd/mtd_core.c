@@ -4,6 +4,8 @@ static dnl_mtd_device_t *mtd_devices[DNL_MTD_MAX_DEVICES];
 static volatile uint32_t mtd_lock;
 typedef struct { dnl_mtd_device_t mtd; dnl_mtd_device_t *parent; uint64_t offset; uint32_t used; } mtd_partition_t;
 static mtd_partition_t mtd_partitions[DNL_MTD_MAX_PARTITIONS];
+typedef struct { dnl_device_t device; dnl_mtd_device_t *target; uint32_t readonly; } mtd_alias_t;
+static mtd_alias_t mtd_aliases[DNL_MTD_MAX_DEVICES][2];
 
 static void lock_mtd(void) {
     while (__atomic_test_and_set(&mtd_lock, __ATOMIC_ACQUIRE))
@@ -62,6 +64,34 @@ static int mtd_dev_control(dnl_device_t *device, uint32_t command,
                            void *argument) {
     return dnl_mtd_ioctl(device ? device->driver_data : 0, command, argument);
 }
+static int alias_open(dnl_device_t *device,uint32_t flags) {
+    mtd_alias_t *a=device?(mtd_alias_t*)device->driver_data:0;
+    if(!a||!a->target||a->target->magic!=DNL_MTD_MAGIC)return -19;
+    if((flags&3u)!=0u&&(a->readonly||!(a->target->flags&DNL_MTD_WRITEABLE)))return -13;
+    return 0;
+}
+static int alias_close(dnl_device_t *device){mtd_alias_t*a=device?(mtd_alias_t*)device->driver_data:0;return a&&a->target?0:-19;}
+static int64_t alias_read(dnl_device_t *device,uint64_t off,void *buf,uint64_t len){
+    mtd_alias_t*a=device?(mtd_alias_t*)device->driver_data:0;
+    return a&&a->target?mtd_dev_read(&a->target->device,off,buf,len):-19;
+}
+static int64_t alias_write(dnl_device_t *device,uint64_t off,const void *buf,uint64_t len){
+    mtd_alias_t*a=device?(mtd_alias_t*)device->driver_data:0;
+    if(!a||!a->target)return -19;if(a->readonly)return -30;
+    return mtd_dev_write(&a->target->device,off,buf,len);
+}
+static int alias_control(dnl_device_t *device,uint32_t cmd,void *arg){
+    mtd_alias_t*a=device?(mtd_alias_t*)device->driver_data:0;
+    return a&&a->target?dnl_mtd_ioctl(a->target,cmd,arg):-19;
+}
+static uint64_t alias_size(dnl_device_t *device){
+    mtd_alias_t*a=device?(mtd_alias_t*)device->driver_data:0;
+    return a&&a->target?a->target->size:0;
+}
+static const dnl_device_ops_t mtd_alias_ops={
+    .open=alias_open,.close=alias_close,.read=alias_read,.write=alias_write,
+    .control=alias_control,.get_size=alias_size
+};
 static const dnl_device_ops_t mtd_device_ops = {
     .open = mtd_dev_open,
     .close = mtd_dev_close,
@@ -134,6 +164,25 @@ int dnl_mtd_register(dnl_mtd_device_t *mtd) {
     mtd_devices[slot] = mtd;
     mtd->registered = 1;
     unlock_mtd();
+    /* Linux exposes both /dev/mtdN and the read-only /dev/mtdNro node.
+     * Keep descriptive names too (for example /dev/ramnand0). */
+    char rw_name[8]={'m','t','d','0',0,0,0,0};
+    char ro_name[8]={'m','t','d','0','r','o',0,0};
+    if(slot>=10u){rw_name[3]=(char)('0'+slot/10u);rw_name[4]=(char)('0'+slot%10u);rw_name[5]=0;
+        ro_name[3]=rw_name[3];ro_name[4]=rw_name[4];ro_name[5]='r';ro_name[6]='o';ro_name[7]=0;}
+    else{rw_name[3]=(char)('0'+slot);ro_name[3]=(char)('0'+slot);}
+    mtd_alias_t *rw=&mtd_aliases[slot][0],*ro=&mtd_aliases[slot][1];
+    rw->target=mtd;rw->readonly=0;ro->target=mtd;ro->readonly=1;
+    int alias_result=dnl_device_init(&rw->device,rw_name,DNL_DEVICE_CLASS_CHARACTER,&mtd_alias_ops,rw);
+    if(!alias_result)alias_result=dnl_device_register(&rw->device);
+    if(!alias_result)alias_result=dnl_device_init(&ro->device,ro_name,DNL_DEVICE_CLASS_CHARACTER,&mtd_alias_ops,ro);
+    if(!alias_result)alias_result=dnl_device_register(&ro->device);
+    if(alias_result){
+        if(rw->device.state==DNL_DEVICE_REGISTERED)(void)dnl_device_unregister(&rw->device);
+        (void)dnl_device_unregister(&mtd->device);
+        lock_mtd();mtd_devices[slot]=0;mtd->registered=0;rw->target=0;ro->target=0;unlock_mtd();
+        return alias_result;
+    }
     (void)dnl_mtd_procfs_sync();
     return 0;
 }
@@ -153,6 +202,9 @@ int dnl_mtd_unregister(dnl_mtd_device_t *mtd) {
     mtd_devices[slot] = 0;
     mtd->registered = 0;
     unlock_mtd();
+    (void)dnl_device_unregister(&mtd_aliases[slot][1].device);
+    (void)dnl_device_unregister(&mtd_aliases[slot][0].device);
+    mtd_aliases[slot][0].target=0;mtd_aliases[slot][1].target=0;
     int result = dnl_device_unregister(&mtd->device);
     (void)dnl_mtd_procfs_sync();
     return result;
