@@ -97,6 +97,7 @@ int dnl_mtd_write_oob(dnl_mtd_device_t *mtd,uint64_t to,uint32_t offset,
 
 /* CI and development-only NOR flash emulator, exposed as /dev/ramflash0. */
 int dnl_mtd_ram_test_init(void);
+int dnl_mtd_ram_nand_init(void);
 int dnl_mtd_procfs_sync(void);
 int dnl_mtd_snapshot(uint32_t index, char *name, size_t name_capacity,
                     dnl_mtd_info_user_t *info);
