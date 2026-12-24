@@ -340,6 +340,28 @@ int dnl_mtd_mark_bad(dnl_mtd_device_t *mtd, uint64_t address) {
         return -22;
     return mtd->ops->mark_bad(mtd, address);
 }
+int dnl_mtd_read_oob(dnl_mtd_device_t *mtd,uint64_t from,uint32_t offset,size_t length,size_t *retlen,void *buffer) {
+    if(retlen)*retlen=0;
+    if(!mtd||mtd->magic!=DNL_MTD_MAGIC||!mtd->registered||!retlen||
+       (!buffer&&length)||!mtd->oobsize||!mtd->ops->read_oob||
+       from>=mtd->size||from%mtd->writesize||offset>mtd->oobsize||
+       length>mtd->oobsize-offset)return -22;
+    if(!length)return 0;
+    int rc=mtd->ops->read_oob(mtd,from,offset,length,retlen,buffer);
+    if(*retlen>length){*retlen=0;return -5;}
+    return rc;
+}
+int dnl_mtd_write_oob(dnl_mtd_device_t *mtd,uint64_t to,uint32_t offset,size_t length,size_t *retlen,const void *buffer) {
+    if(retlen)*retlen=0;
+    if(!mtd||mtd->magic!=DNL_MTD_MAGIC||!mtd->registered||!retlen||
+       (!buffer&&length)||!(mtd->flags&DNL_MTD_WRITEABLE)||!mtd->oobsize||
+       !mtd->ops->write_oob||to>=mtd->size||to%mtd->writesize||
+       offset>mtd->oobsize||length>mtd->oobsize-offset)return -22;
+    if(!length)return 0;
+    int rc=mtd->ops->write_oob(mtd,to,offset,length,retlen,buffer);
+    if(*retlen>length){*retlen=0;return -5;}
+    return rc;
+}
 int dnl_mtd_sync(dnl_mtd_device_t *mtd) {
     if (!mtd || mtd->magic != DNL_MTD_MAGIC || !mtd->registered)
         return -22;
