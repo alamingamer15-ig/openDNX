@@ -303,7 +303,8 @@ int dnl_mtd_del_partition(const char *name) {
             if(!a[j]&&!name[j]){slot=&mtd_partitions[i];break;}
         }
     unlock_mtd();if(!slot)return -2;
-    int result=dnl_mtd_unregister(&slot->mtd);if(result)return result;
+    int result=slot->mtd.registered?dnl_mtd_unregister(&slot->mtd):0;if(result)return result;
+    if(slot->mtd.device.object.references>1u)return -16;
     lock_mtd();if(slot->parent&&slot->parent->child_count)slot->parent->child_count--;
     slot->used=0;slot->parent=0;slot->offset=0;unlock_mtd();return 0;
 }
