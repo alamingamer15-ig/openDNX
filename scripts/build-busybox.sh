@@ -24,11 +24,11 @@ if [[ ! -d "${WORK}" ]]; then
 fi
 
 # musl-tools on Debian/Ubuntu does not expose Linux UAPI headers in its include path.
-# Symlink only linux/, asm-generic/, and asm/ (never glibc headers) and pass via -idirafter.
+# Symlink the required UAPI directories (never glibc headers) and pass via -idirafter.
 UAPI_DIR="${ROOT}/build/musl-uapi"
 rm -rf "${UAPI_DIR}"
 mkdir -p "${UAPI_DIR}"
-for d in /usr/include/linux /usr/include/asm-generic; do
+for d in /usr/include/linux /usr/include/asm-generic /usr/include/mtd; do
     [[ -d "${d}" ]] && ln -s "${d}" "${UAPI_DIR}/$(basename "${d}")"
 done
 for d in /usr/include/x86_64-linux-gnu/asm /usr/include/asm; do
