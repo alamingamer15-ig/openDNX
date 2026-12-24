@@ -8,20 +8,33 @@
 #define DNL_MTD_NAME_MAX 31u
 #define DNL_MTD_MAX_DEVICES 16u
 
+#define DNL_MTD_TYPE_RAM       1u
+#define DNL_MTD_TYPE_ROM       2u
 #define DNL_MTD_TYPE_NOR       3u
-#define DNL_MTD_TYPE_NAND       4u
-#define DNL_MTD_TYPE_RAM        5u
-#define DNL_MTD_TYPE_ROM        6u
-#define DNL_MTD_TYPE_NORFLASH   7u
-#define DNL_MTD_TYPE_NANDFLASH  8u
-#define DNL_MTD_TYPE_DATAFLASH  6u
-#define DNL_MTD_TYPE_UBIVOLUME  7u
+#define DNL_MTD_TYPE_NAND      4u
+#define DNL_MTD_TYPE_DATAFLASH 6u
+#define DNL_MTD_TYPE_UBIVOLUME 7u
 
 #define DNL_MTD_WRITEABLE       0x00000400u
 #define DNL_MTD_BIT_WRITEABLE   0x00000800u
 #define DNL_MTD_NO_ERASE        0x00001000u
 
 typedef struct dnl_mtd_device dnl_mtd_device_t;
+
+typedef struct {
+    uint8_t type;
+    uint32_t flags;
+    uint32_t size;
+    uint32_t erasesize;
+    uint32_t writesize;
+    uint32_t oobsize;
+    uint64_t padding;
+} dnl_mtd_info_user_t;
+
+typedef struct {
+    uint32_t start;
+    uint32_t length;
+} dnl_mtd_erase_info_user_t;
 
 typedef struct {
     int (*read)(dnl_mtd_device_t *mtd, uint64_t from, size_t length,
