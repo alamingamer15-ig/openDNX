@@ -1,0 +1,206 @@
+#include "mtd/mtd.h"
+
+static dnl_mtd_device_t *mtd_devices[DNL_MTD_MAX_DEVICES];
+static volatile uint32_t mtd_lock;
+
+static void lock_mtd(void) {
+    while (__atomic_test_and_set(&mtd_lock, __ATOMIC_ACQUIRE))
+        __asm__ volatile("pause");
+}
+static void unlock_mtd(void) {
+    __atomic_clear(&mtd_lock, __ATOMIC_RELEASE);
+}
+static int range_valid(const dnl_mtd_device_t *mtd, uint64_t address,
+                       uint64_t length) {
+    return mtd && length && address <= mtd->size &&
+           length <= mtd->size - address;
+}
+static int mtd_dev_open(dnl_device_t *device, uint32_t flags) {
+    (void)flags;
+    return device && device->driver_data ? 0 : -1;
+}
+static int mtd_dev_close(dnl_device_t *device) {
+    return device && device->driver_data ? 0 : -1;
+}
+static int64_t mtd_dev_read(dnl_device_t *device, uint64_t offset,
+                            void *buffer, uint64_t length) {
+    dnl_mtd_device_t *mtd = device ? device->driver_data : 0;
+    size_t done = 0;
+    int rc;
+    if (length > (uint64_t)(size_t)-1)
+        return -22;
+    rc = dnl_mtd_read(mtd, offset, (size_t)length, &done, buffer);
+    return rc ? rc : (int64_t)done;
+}
+static int64_t mtd_dev_write(dnl_device_t *device, uint64_t offset,
+                             const void *buffer, uint64_t length) {
+    dnl_mtd_device_t *mtd = device ? device->driver_data : 0;
+    size_t done = 0;
+    int rc;
+    if (length > (uint64_t)(size_t)-1)
+        return -22;
+    rc = dnl_mtd_write(mtd, offset, (size_t)length, &done, buffer);
+    return rc ? rc : (int64_t)done;
+}
+static int mtd_dev_control(dnl_device_t *device, uint32_t command,
+                           void *argument) {
+    return dnl_mtd_ioctl(device ? device->driver_data : 0, command, argument);
+}
+static const dnl_device_ops_t mtd_device_ops = {
+    .open = mtd_dev_open,
+    .close = mtd_dev_close,
+    .read = mtd_dev_read,
+    .write = mtd_dev_write,
+    .control = mtd_dev_control
+};
+
+int dnl_mtd_init(dnl_mtd_device_t *mtd, const char *name,
+                 const dnl_mtd_ops_t *ops, void *priv,
+                 uint64_t size, uint32_t erasesize,
+                 uint32_t writesize, uint32_t oobsize,
+                 uint32_t type, uint32_t flags) {
+    if (!mtd || !name || !ops || !ops->read || !size ||
+        (flags & ~(DNL_MTD_WRITEABLE | DNL_MTD_BIT_WRITEABLE |
+                   DNL_MTD_NO_ERASE)))
+        return -22;
+    if (!(flags & DNL_MTD_NO_ERASE) && (!erasesize || size % erasesize))
+        return -22;
+    if (!writesize || size % writesize)
+        return -22;
+    if ((flags & DNL_MTD_WRITEABLE) && !ops->write)
+        return -22;
+    if (!(flags & DNL_MTD_NO_ERASE) && (flags & DNL_MTD_WRITEABLE) &&
+        !ops->erase)
+        return -22;
+    if (type < DNL_MTD_TYPE_NOR || type > DNL_MTD_TYPE_NANDFLASH)
+        return -22;
+    if (dnl_device_init(&mtd->device, name, DNL_DEVICE_CLASS_CHARACTER,
+                        &mtd_device_ops, mtd) != 0)
+        return -22;
+    mtd->ops = ops;
+    mtd->priv = priv;
+    mtd->size = size;
+    mtd->erasesize = erasesize;
+    mtd->writesize = writesize;
+    mtd->oobsize = oobsize;
+    mtd->type = type;
+    mtd->flags = flags;
+    mtd->registered = 0;
+    return 0;
+}
+
+int dnl_mtd_register(dnl_mtd_device_t *mtd) {
+    if (!mtd || mtd->registered)
+        return -22;
+    lock_mtd();
+    uint32_t slot = DNL_MTD_MAX_DEVICES;
+    for (uint32_t i = 0; i < DNL_MTD_MAX_DEVICES; ++i) {
+        if (mtd_devices[i] == mtd) {
+            unlock_mtd();
+            return -17;
+        }
+        if (!mtd_devices[i] && slot == DNL_MTD_MAX_DEVICES)
+            slot = i;
+    }
+    if (slot == DNL_MTD_MAX_DEVICES) {
+        unlock_mtd();
+        return -28;
+    }
+    if (dnl_device_register(&mtd->device) != 0) {
+        unlock_mtd();
+        return -17;
+    }
+    mtd_devices[slot] = mtd;
+    mtd->registered = 1;
+    unlock_mtd();
+    return 0;
+}
+
+int dnl_mtd_unregister(dnl_mtd_device_t *mtd) {
+    if (!mtd)
+        return -22;
+    lock_mtd();
+    uint32_t slot = DNL_MTD_MAX_DEVICES;
+    for (uint32_t i = 0; i < DNL_MTD_MAX_DEVICES; ++i)
+        if (mtd_devices[i] == mtd) { slot = i; break; }
+    if (slot == DNL_MTD_MAX_DEVICES || !mtd->registered) {
+        unlock_mtd();
+        return -2;
+    }
+    mtd_devices[slot] = 0;
+    mtd->registered = 0;
+    unlock_mtd();
+    return dnl_device_unregister(&mtd->device);
+}
+
+dnl_mtd_device_t *dnl_mtd_find(const char *name) {
+    dnl_device_t *device = dnl_device_find_ref(name);
+    if (!device)
+        return 0;
+    if (device->device_class != DNL_DEVICE_CLASS_CHARACTER ||
+        !device->driver_data) {
+        dnl_device_put(device);
+        return 0;
+    }
+    dnl_mtd_device_t *mtd = device->driver_data;
+    if (!mtd->registered) {
+        dnl_device_put(device);
+        return 0;
+    }
+    return mtd;
+}
+void dnl_mtd_put(dnl_mtd_device_t *mtd) {
+    if (mtd)
+        dnl_device_put(&mtd->device);
+}
+
+int dnl_mtd_read(dnl_mtd_device_t *mtd, uint64_t from, size_t length,
+                 size_t *retlen, void *buffer) {
+    if (retlen) *retlen = 0;
+    if (!mtd || !mtd->registered || !retlen || (!buffer && length) ||
+        !range_valid(mtd, from, length))
+        return -22;
+    if (!length)
+        return 0;
+    return mtd->ops->read(mtd, from, length, retlen, buffer);
+}
+int dnl_mtd_write(dnl_mtd_device_t *mtd, uint64_t to, size_t length,
+                 size_t *retlen, const void *buffer) {
+    if (retlen) *retlen = 0;
+    if (!mtd || !mtd->registered || !retlen || (!buffer && length) ||
+        !(mtd->flags & DNL_MTD_WRITEABLE) ||
+        !range_valid(mtd, to, length))
+        return -22;
+    if (!length)
+        return 0;
+    if (!(mtd->flags & DNL_MTD_BIT_WRITEABLE) &&
+        (to % mtd->writesize || length % mtd->writesize))
+        return -22;
+    return mtd->ops->write(mtd, to, length, retlen, buffer);
+}
+int dnl_mtd_erase(dnl_mtd_device_t *mtd, uint64_t address, uint64_t length) {
+    if (!mtd || !mtd->registered || !(mtd->flags & DNL_MTD_WRITEABLE) ||
+        (mtd->flags & DNL_MTD_NO_ERASE) || !mtd->ops->erase ||
+        !range_valid(mtd, address, length) ||
+        address % mtd->erasesize || length % mtd->erasesize)
+        return -22;
+    return mtd->ops->erase(mtd, address, length);
+}
+int dnl_mtd_is_bad(dnl_mtd_device_t *mtd, uint64_t address) {
+    if (!mtd || !mtd->registered || address >= mtd->size)
+        return -22;
+    if (!mtd->ops->is_bad)
+        return 0;
+    return mtd->ops->is_bad(mtd, address);
+}
+int dnl_mtd_mark_bad(dnl_mtd_device_t *mtd, uint64_t address) {
+    if (!mtd || !mtd->registered || address >= mtd->size ||
+        !(mtd->flags & DNL_MTD_WRITEABLE) || !mtd->ops->mark_bad)
+        return -22;
+    return mtd->ops->mark_bad(mtd, address);
+}
+int dnl_mtd_sync(dnl_mtd_device_t *mtd) {
+    if (!mtd || !mtd->registered)
+        return -22;
+    return mtd->ops->sync ? mtd->ops->sync(mtd) : 0;
+}
