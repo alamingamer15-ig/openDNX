@@ -643,7 +643,30 @@ static int64_t linux_sys_readv(uint64_t fd, uint64_t user_iov, uint64_t iovcnt) 
 static int64_t linux_sys_ioctl(uint64_t fd, uint64_t req, uint64_t arg) {
     dnl_address_space_t *s = process_get_address_space(process_current_pid());
     if (!s) return -14;
-    if (fd > 2u) return -25; /* -ENOTTY */
+    if (fd >= 3u) {
+        /* Linux _IOC encoding: direction in bits 30..31 and size in 16..29.
+         * Copy the ioctl payload into kernel memory before dispatch; drivers
+         * never receive an unchecked userspace pointer. Nested user pointers
+         * are handled by the individual ioctl implementation, not here. */
+        uint32_t direction = (uint32_t)((req >> 30) & 3u);
+        uint32_t size = (uint32_t)((req >> 16) & 0x3fffu);
+        uint8_t payload[256];
+        if (size > sizeof(payload)) return -22;
+        if (size && (direction & 1u)) {
+            if (!arg || copy_from_user(s, payload, arg, size) != 0)
+                return -14;
+        } else if (size) {
+            for (uint32_t i=0;i<size;i++) payload[i]=0;
+        }
+        int64_t result = dnl_vfs_ioctl(process_current_pid(), (int)fd,
+                                       (uint32_t)req, size ? payload : 0);
+        if (result < 0) return result;
+        if (size && (direction & 2u) &&
+            copy_to_user(s, arg, payload, size) != 0)
+            return -14;
+        return result;
+    }
+    if (fd > 2u) return -9;
     if (req == LINUX_TIOCGWINSZ) {
         linux_winsize_t ws = { 25u, 80u, 0u, 0u };
         return copy_to_user(s, arg, &ws, sizeof(ws)) == 0 ? 0 : -14;
