@@ -973,6 +973,11 @@ static void mtd_vfs_self_test(void) {
         if(j==sizeof(expected)-1u){found_name=1;break;}
     }
     if(!found_name)kernel_test_halt("MTD: /proc/mtd omitted the registered device");
+    int64_t linux_mtd_fd=dnl_vfs_open(1u,"/dev/mtd0",DNL_VFS_O_RDONLY,0u);
+    int64_t linux_mtd_ro_write=dnl_vfs_open(1u,"/dev/mtd0ro",DNL_VFS_O_RDWR,0u);
+    if(linux_mtd_fd<3||linux_mtd_ro_write!=-13||
+       dnl_vfs_close(1u,(int)linux_mtd_fd)!=0)
+        kernel_test_halt("MTD: standard /dev/mtdN and read-only aliases failed");
     int64_t nand_fd=dnl_vfs_open(1u,"/dev/ramnand0",DNL_VFS_O_RDWR,0u);
     dnl_mtd_info_user_t nand_info;
     uint8_t nand_page[512],nand_readback[512],oob_write[4]={0x12,0x34,0x56,0x78},oob_read[4]={0};
