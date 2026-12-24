@@ -68,6 +68,13 @@ cat > "${COMPAT_DIR}/musl-coreutils.h" <<'EOF'
 #endif
 EOF
 
+# Keep forced inclusion out of Make's CFLAGS expansion.
+cat > "${COMPAT_DIR}/musl-coreutils-cc" <<'EOF'
+#!/usr/bin/env bash
+exec musl-gcc -include "${COMPAT_DIR}/musl-coreutils.h" "$@"
+EOF
+chmod 0755 "${COMPAT_DIR}/musl-coreutils-cc"
+
 cd "${WORK}"
 if [[ -f Makefile ]]; then
     make distclean >/dev/null 2>&1 || true
@@ -75,8 +82,8 @@ fi
 
 # stdbuf requires libstdbuf.so (incompatible with static linking).
 FORCE_UNSAFE_CONFIGURE=1 ./configure \
-    CC=musl-gcc \
-    CFLAGS="-O2 -fno-pie -I${COMPAT_DIR} -include ${COMPAT_DIR}/musl-coreutils.h -idirafter ${UAPI_DIR}" \
+    CC="${COMPAT_DIR}/musl-coreutils-cc" \
+    CFLAGS="-O2 -fno-pie -I${COMPAT_DIR} -idirafter ${UAPI_DIR}" \
     LDFLAGS="-no-pie -static" \
     --disable-nls \
     --enable-single-binary=symlinks \
