@@ -15,6 +15,7 @@
 #include "compat/linux/pci.h"
 #include "compat/linux/workqueue.h"
 #include "compat/linux/completion.h"
+#include "compat/linux/printk.h"
 
 #define ELF64_SHF_WRITE 0x1ull
 #define ELF64_SHF_ALLOC 0x2ull
@@ -1357,6 +1358,7 @@ int dnl_kmod_init(void) {
     EXPORT_KERNEL_SYMBOL(wait_for_completion);
     EXPORT_KERNEL_SYMBOL(try_wait_for_completion);
     EXPORT_KERNEL_SYMBOL(completion_done);
+    EXPORT_KERNEL_SYMBOL(printk);
 #undef EXPORT_KERNEL_SYMBOL
     return 0;
 }

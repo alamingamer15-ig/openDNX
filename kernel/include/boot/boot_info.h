@@ -4,6 +4,7 @@
 #include <stdint.h>
 
 #define BOOT_INFO_VERSION 1u
+#define DNL_MAX_BOOT_MODULES 8u
 
 typedef enum {
     DNL_ARCH_X86_64 = 1,
@@ -16,6 +17,12 @@ typedef struct {
     uint64_t length;
     uint64_t type;
 } dnl_memory_region_t;
+
+typedef struct {
+    uint64_t start;
+    uint64_t end;
+    const char *cmdline;
+} dnl_boot_module_t;
 
 typedef struct {
     uint64_t address;
@@ -49,6 +56,8 @@ typedef struct {
     uint64_t acpi_rsdp_address;
     uint32_t acpi_rsdp_size;
     uint32_t reserved2;
+    uint64_t module_count;
+    const dnl_boot_module_t *modules;
 } dnl_boot_info_t;
 
 _Noreturn void kernel_entry(uint32_t magic, uintptr_t multiboot_info);

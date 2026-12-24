@@ -4,6 +4,7 @@
 #include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
+#include "compat/linux/version.h"
 
 /*
  * Initial Linux module source compatibility. Standard .modinfo strings and
@@ -22,6 +23,7 @@
 #define MODULE_ALIAS(value) MODULE_INFO(alias, value)
 #define MODULE_IMPORT_NS(namespace_name) MODULE_INFO(import_ns, namespace_name)
 #define MODULE_FIRMWARE(value) MODULE_INFO(firmware, value)
+#define MODULE_VERMAGIC() MODULE_INFO(vermagic, DNL_LINUX_COMPAT_VERMAGIC)
 #define MODULE_PARM_DESC(name, description) MODULE_INFO(parm, #name ":" description)
 
 enum {
@@ -40,6 +42,7 @@ struct dnl_module_param_record {
 };
 
 #define __DNL_PARAM_TYPE_bool DNL_MODULE_PARAM_BOOL
+#define __DNL_PARAM_TYPE__Bool DNL_MODULE_PARAM_BOOL
 #define __DNL_PARAM_TYPE_int DNL_MODULE_PARAM_INT
 #define __DNL_PARAM_TYPE_uint DNL_MODULE_PARAM_UINT
 #define __DNL_PARAM_TYPE_long DNL_MODULE_PARAM_LONG

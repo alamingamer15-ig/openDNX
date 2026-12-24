@@ -34,13 +34,15 @@ _start:
     cld
     cmpl $0x36d76289, %eax
     jne boot_halt
+    movl $boot_stack_top, %esp
+    andl $-16, %esp
     movl %eax, boot_magic
     movl %ebx, boot_info_ptr
 
     /* Identity-map the first 4 GiB using 2 MiB pages. */
     movl $page_directory_0, %edi
     xorl %eax, %eax
-    movl $(4 * 512), %ecx
+    movl $(4 * 1024), %ecx
     rep stosl
 
     movl $page_directory_0, %edi

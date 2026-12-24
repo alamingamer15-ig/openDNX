@@ -38,6 +38,10 @@ int64_t dnl_vfs_openat(uint64_t pid,int dirfd,const char *path,uint32_t flags,ui
 int dnl_vfs_pipe2(uint64_t pid,uint32_t flags,int descriptors[2]);
 int dnl_vfs_process_clone(uint64_t parent_pid,uint64_t child_pid);
 int dnl_vfs_close(uint64_t pid,int fd);
+int dnl_vfs_dup(uint64_t pid,int oldfd);
+int dnl_vfs_dup2(uint64_t pid,int oldfd,int newfd);
+int dnl_vfs_dup3(uint64_t pid,int oldfd,int newfd,uint32_t flags);
+int64_t dnl_vfs_fcntl(uint64_t pid,int fd,int cmd,uint64_t arg);
 int64_t dnl_vfs_read(uint64_t pid,int fd,void *buffer,size_t count);
 int64_t dnl_vfs_write(uint64_t pid,int fd,const void *buffer,size_t count);
 int64_t dnl_vfs_lseek(uint64_t pid,int fd,int64_t offset,int whence);

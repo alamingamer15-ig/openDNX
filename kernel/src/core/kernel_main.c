@@ -32,6 +32,7 @@
 #include "sync/spinlock.h"
 #include "sync/rwlock.h"
 #include "fs/vfs.h"
+#include "fs/initramfs.h"
 #include "drivers/ata_pio.h"
 #include "drivers/virtio_blk.h"
 #include "fs/ext2.h"
@@ -48,6 +49,7 @@ static _Noreturn void kernel_test_halt(const char *reason);
 static void serial_write(const char *text);
 static void screen_console_char(char value);
 static dnl_ext2_fs_t root_ext2;
+static dnl_block_device_t root_partition_device;
 
 static int ext2_vfs_write_chmod_self_test(void) {
     uint8_t original[128], verify[128];
@@ -1855,13 +1857,48 @@ static void memory_self_test(void) {
     serial_write("UACCESS: validated user-memory copies passed\n");
 }
 
-static void userspace_start_init(void) {
-    const uint64_t parent = DNL_PROCESS_KERNEL_PID;
-    int64_t fd = dnl_vfs_open(parent, "/sbin/init", DNL_VFS_O_RDONLY, 0);
-    if (fd < 3) {
-        serial_write("[init] /sbin/init not found; remaining in kernel test mode\n");
+static int str_contains(const char *haystack, const char *needle) {
+    if (!haystack || !needle) return 0;
+    for (size_t i = 0; haystack[i]; ++i) {
+        size_t j = 0;
+        while (needle[j] && haystack[i + j] == needle[j]) ++j;
+        if (!needle[j]) return 1;
+    }
+    return 0;
+}
+
+static const dnl_boot_module_t *find_boot_module(const dnl_boot_info_t *info,
+                                                 const char *name) {
+    if (!info || !info->modules) return 0;
+    for (uint64_t i = 0; i < info->module_count; ++i) {
+        if (str_contains(info->modules[i].cmdline, name))
+            return &info->modules[i];
+    }
+    return 0;
+}
+
+static void initramfs_unpack_boot_module(const dnl_boot_info_t *info) {
+    const dnl_boot_module_t *mod = find_boot_module(info, "initramfs");
+    if (!mod || mod->end <= mod->start) {
+        serial_write("[initramfs] no Multiboot2 initramfs module found\n");
         return;
     }
+    (void)dnl_vfs_init();
+    const size_t size = (size_t)(mod->end - mod->start);
+    const int count = dnl_initramfs_unpack_cpio(
+        DNL_PROCESS_KERNEL_PID, (const void *)(uintptr_t)mod->start, size);
+    if (count < 0) {
+        serial_write("[initramfs] failed to unpack cpio archive\n");
+    } else {
+        serial_write("[initramfs] unpacked entries: ");
+        serial_u64((uint64_t)count);
+        serial_write("\n");
+    }
+}
+
+static int try_start_vfs_elf(uint64_t parent, const char *path) {
+    int64_t fd = dnl_vfs_open(parent, path, DNL_VFS_O_RDONLY, 0);
+    if (fd < 3) return -1;
 
     dnl_linux_stat_t status;
     if (dnl_vfs_fstat(parent, (int)fd, &status) != 0 ||
@@ -1869,24 +1906,21 @@ static void userspace_start_init(void) {
         (uint64_t)status.st_size > 16u * 1024u * 1024u ||
         !(status.st_mode & 0111u)) {
         (void)dnl_vfs_close(parent, (int)fd);
-        serial_write("[init] invalid /sbin/init executable metadata\n");
-        return;
+        return -1;
     }
 
     const size_t image_size = (size_t)status.st_size;
     uint8_t *image = (uint8_t *)kmalloc(image_size);
     if (!image) {
         (void)dnl_vfs_close(parent, (int)fd);
-        serial_write("[init] unable to allocate executable buffer\n");
-        return;
+        return -1;
     }
 
     int64_t bytes = dnl_vfs_read(parent, (int)fd, image, image_size);
     (void)dnl_vfs_close(parent, (int)fd);
     if (bytes != (int64_t)image_size) {
         (void)kfree(image);
-        serial_write("[init] unable to read /sbin/init completely\n");
-        return;
+        return -1;
     }
 
     uint64_t pid = 0;
@@ -1894,13 +1928,45 @@ static void userspace_start_init(void) {
         DNL_TASK_PRIORITY_NORMAL, &pid);
     (void)kfree(image);
     if (result != 0) {
-        serial_write("[init] ELF loader rejected /sbin/init\n");
-        return;
+        serial_write("[init] ELF loader rejected ");
+        serial_write(path);
+        serial_write("\n");
+        return -1;
     }
 
-    serial_write("[init] started /sbin/init as PID ");
+    serial_write("[init] started ");
+    serial_write(path);
+    serial_write(" as PID ");
     serial_u64(pid);
     serial_write("\n");
+    return 0;
+}
+
+static void userspace_start_init(const dnl_boot_info_t *info) {
+    const uint64_t parent = DNL_PROCESS_KERNEL_PID;
+    static const char *const candidates[] = {
+        "/sbin/init", "/bin/hush", "/bin/sh", "/bin/busybox"
+    };
+    for (size_t i = 0; i < sizeof(candidates) / sizeof(candidates[0]); ++i) {
+        if (try_start_vfs_elf(parent, candidates[i]) == 0)
+            return;
+    }
+
+    const dnl_boot_module_t *bb = find_boot_module(info, "busybox");
+    if (bb && bb->end > bb->start) {
+        uint64_t pid = 0;
+        const size_t bb_size = (size_t)(bb->end - bb->start);
+        if (elf64_load_process(parent, (const uint8_t *)(uintptr_t)bb->start,
+                bb_size, DNL_TASK_PRIORITY_NORMAL, &pid) == 0) {
+            serial_write("[init] started Multiboot2 busybox hush module as PID ");
+            serial_u64(pid);
+            serial_write("\n");
+            return;
+        }
+        serial_write("[init] ELF loader rejected Multiboot2 busybox module\n");
+    }
+
+    serial_write("[init] no runnable init or hush found; remaining in kernel test mode\n");
 }
 
 _Noreturn void kernel_main(const dnl_boot_info_t *info) {
@@ -1981,17 +2047,19 @@ _Noreturn void kernel_main(const dnl_boot_info_t *info) {
         int mounted = 0;
         for (uint32_t i = 0; partition_total > 0 &&
              i < partitions.count && !mounted; ++i) {
-            dnl_block_device_t partition_device;
             if (dnl_partition_device_init(disk, &partitions, i,
-                                          &partition_device) != 0)
+                                          &root_partition_device) != 0)
                 continue;
-            if (dnl_ext2_mount(&root_ext2, &partition_device) == 0) {
+            if (dnl_ext2_mount(&root_ext2, &root_partition_device) == 0) {
                 dnl_ext2_inode_t root_inode;
                 uint32_t root_ino = 0;
                 if (dnl_ext2_lookup(&root_ext2, "/", &root_inode,
                                     &root_ino) == 0) {
                     mounted = 1;
                     serial_write("[ext2] partition mounted; root inode lookup passed\n");
+                } else {
+                    root_ext2.mounted = 0;
+                    root_ext2.device = 0;
                 }
             }
         }
@@ -2091,7 +2159,8 @@ _Noreturn void kernel_main(const dnl_boot_info_t *info) {
     serial_write("Interrupt controllers: initialized\nStatus: READY\n");
     process_self_test();
     linux_workqueue_self_test();
-    userspace_start_init();
+    initramfs_unpack_boot_module(info);
+    userspace_start_init(info);
     __asm__ volatile("sti" ::: "memory");
     for (;;) __asm__ volatile("hlt"); 
 }

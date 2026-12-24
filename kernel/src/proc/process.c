@@ -279,6 +279,34 @@ int process_create_user(uint64_t parent_pid, const uint8_t *image,
 }
 
 
+
+static void elf64_compute_auxv_phdr(const uint8_t *image, uint64_t image_size,
+                                    const dnl_elf64_load_segment_t *segments,
+                                    uint32_t segment_count,
+                                    uint64_t *phdr_out, uint64_t *phent_out,
+                                    uint64_t *phnum_out) {
+    *phdr_out = 0;
+    *phent_out = 0;
+    *phnum_out = 0;
+    if (!image || image_size < 64u) return;
+    uint64_t phoff = 0;
+    uint16_t phent = 0, phnum = 0;
+    for (int i = 0; i < 8; ++i)
+        phoff |= (uint64_t)image[32 + i] << (i * 8);
+    phent = (uint16_t)image[54] | ((uint16_t)image[55] << 8);
+    phnum = (uint16_t)image[56] | ((uint16_t)image[57] << 8);
+    *phent_out = phent;
+    *phnum_out = phnum;
+    for (uint32_t i = 0; i < segment_count; ++i) {
+        const dnl_elf64_load_segment_t *seg = &segments[i];
+        if (phoff >= seg->file_offset &&
+            phoff - seg->file_offset < seg->file_size) {
+            *phdr_out = seg->virtual_address + (phoff - seg->file_offset);
+            break;
+        }
+    }
+}
+
 int process_create_user_elf(uint64_t parent_pid, const uint8_t *image,
                             uint64_t image_size,
                             const dnl_elf64_load_segment_t *segments,
@@ -458,20 +486,49 @@ int process_create_user_elf(uint64_t parent_pid, const uint8_t *image,
         }
     }
 
-    /* Minimal SysV AMD64 initial stack: argc, argv NULL, envp NULL, AT_NULL pair. */
-    const uint64_t initial_stack = stack_top - 6u * sizeof(uint64_t);
-    const uint64_t stack_physical =
-        vmm_address_space_translate(&process->address_space, initial_stack);
-    if (!stack_physical) {
+    /* Musl-compatible SysV AMD64 initial stack with argv[0], 16-byte AT_RANDOM, and auxv. */
+    uint64_t aux_phdr = 0, aux_phent = 0, aux_phnum = 0;
+    elf64_compute_auxv_phdr(image, image_size, segments, segment_count,
+                            &aux_phdr, &aux_phent, &aux_phnum);
+    const uint64_t random_va = stack_top - 16u;
+    const uint64_t argv0_va = stack_top - 32u;
+    /* 16-byte aligned top for 1 (argc) + 2 (argv+NULL) + 1 (envp NULL) + 24 (12 auxv pairs) = 28 qwords. */
+    const uint64_t initial_stack = stack_top - 32u - 28u * sizeof(uint64_t);
+    const uint64_t top_page_phys =
+        vmm_address_space_translate(&process->address_space, stack_top - DNL_PAGE_SIZE);
+    if (!top_page_phys) {
         vmm_address_space_destroy(&process->address_space);
         clear_process(process);
         irq_restore(irq_flags);
         return -1;
     }
-    volatile uint64_t *stack_words =
-        (volatile uint64_t *)(uintptr_t)stack_physical;
-    for (uint32_t i = 0; i < 6u; ++i)
-        stack_words[i] = 0;
+    volatile uint8_t *top_page = (volatile uint8_t *)(uintptr_t)top_page_phys;
+    const uint64_t ticks_seed = scheduler_ticks() ^ (process->pid * 0x9e3779b97f4a7c15ull);
+    for (uint32_t i = 0; i < 8u; ++i) {
+        top_page[DNL_PAGE_SIZE - 16u + i] = (uint8_t)(ticks_seed >> (i * 8u));
+        top_page[DNL_PAGE_SIZE - 8u + i] = (uint8_t)((ticks_seed ^ 0xa5a55a5a55aa1234ull) >> (i * 8u));
+    }
+    static const char default_argv0[] = "hush";
+    for (uint32_t i = 0; i < sizeof(default_argv0); ++i)
+        top_page[DNL_PAGE_SIZE - 32u + i] = (uint8_t)default_argv0[i];
+    volatile uint64_t *sw = (volatile uint64_t *)(uintptr_t)(top_page_phys + DNL_PAGE_SIZE - 32u - 28u * sizeof(uint64_t));
+    uint32_t idx = 0;
+    sw[idx++] = 1u;                 /* argc */
+    sw[idx++] = argv0_va;           /* argv[0] */
+    sw[idx++] = 0u;                 /* argv[1] = NULL */
+    sw[idx++] = 0u;                 /* envp[0] = NULL */
+    sw[idx++] = 3u;  sw[idx++] = aux_phdr;       /* AT_PHDR */
+    sw[idx++] = 4u;  sw[idx++] = aux_phent;      /* AT_PHENT */
+    sw[idx++] = 5u;  sw[idx++] = aux_phnum;      /* AT_PHNUM */
+    sw[idx++] = 6u;  sw[idx++] = DNL_PAGE_SIZE;  /* AT_PAGESZ */
+    sw[idx++] = 9u;  sw[idx++] = entry;          /* AT_ENTRY */
+    sw[idx++] = 11u; sw[idx++] = 0u;             /* AT_UID */
+    sw[idx++] = 12u; sw[idx++] = 0u;             /* AT_EUID */
+    sw[idx++] = 13u; sw[idx++] = 0u;             /* AT_GID */
+    sw[idx++] = 14u; sw[idx++] = 0u;             /* AT_EGID */
+    sw[idx++] = 23u; sw[idx++] = 0u;             /* AT_SECURE */
+    sw[idx++] = 25u; sw[idx++] = random_va;      /* AT_RANDOM */
+    sw[idx++] = 0u;  sw[idx++] = 0u;             /* AT_NULL */
     process->user_stack_top = initial_stack;
 
     /*
@@ -889,16 +946,28 @@ static int process_build_exec_space(dnl_address_space_t *space,
         for(uint32_t b=0;b<len;b++)stack[cursor+b]=envp->data[envp->offsets[n]+b];
         envp_user[n]=stack_bottom+cursor;
     }
+    cursor-=16u;
+    uint64_t exec_rand_seed=scheduler_ticks()^0x5a5aa5a512345678ull;
+    for(uint32_t i=0;i<8u;i++){stack[cursor+i]=(uint8_t)(exec_rand_seed>>(i*8u));stack[cursor+8u+i]=(uint8_t)((exec_rand_seed^0xdeadbeefcafebabeull)>>(i*8u));}
+    const uint64_t exec_random_va=stack_bottom+cursor;
+    uint64_t aux_phdr=0,aux_phent=0,aux_phnum=0;
+    elf64_compute_auxv_phdr(image,image_size,segments,segment_count,&aux_phdr,&aux_phent,&aux_phnum);
     const uint64_t target_mod=(8u+8u*(argv->count+envp->count))&15u;
     uint64_t aligned=(cursor&~15ull)|target_mod;
     if(aligned>cursor)aligned-=16u;
     cursor=aligned;
-    exec_stack_push(stack,&cursor,0); /* AT_NULL value */
-    exec_stack_push(stack,&cursor,0); /* AT_NULL */
-    exec_stack_push(stack,&cursor,entry);
-    exec_stack_push(stack,&cursor,9); /* AT_ENTRY */
-    exec_stack_push(stack,&cursor,DNL_PAGE_SIZE);
-    exec_stack_push(stack,&cursor,6); /* AT_PAGESZ */
+    exec_stack_push(stack,&cursor,0); exec_stack_push(stack,&cursor,0);               /* AT_NULL */
+    exec_stack_push(stack,&cursor,exec_random_va); exec_stack_push(stack,&cursor,25); /* AT_RANDOM */
+    exec_stack_push(stack,&cursor,0); exec_stack_push(stack,&cursor,23);              /* AT_SECURE */
+    exec_stack_push(stack,&cursor,0); exec_stack_push(stack,&cursor,14);              /* AT_EGID */
+    exec_stack_push(stack,&cursor,0); exec_stack_push(stack,&cursor,13);              /* AT_GID */
+    exec_stack_push(stack,&cursor,0); exec_stack_push(stack,&cursor,12);              /* AT_EUID */
+    exec_stack_push(stack,&cursor,0); exec_stack_push(stack,&cursor,11);              /* AT_UID */
+    exec_stack_push(stack,&cursor,entry); exec_stack_push(stack,&cursor,9);           /* AT_ENTRY */
+    exec_stack_push(stack,&cursor,DNL_PAGE_SIZE); exec_stack_push(stack,&cursor,6);   /* AT_PAGESZ */
+    exec_stack_push(stack,&cursor,aux_phnum); exec_stack_push(stack,&cursor,5);       /* AT_PHNUM */
+    exec_stack_push(stack,&cursor,aux_phent); exec_stack_push(stack,&cursor,4);       /* AT_PHENT */
+    exec_stack_push(stack,&cursor,aux_phdr); exec_stack_push(stack,&cursor,3);        /* AT_PHDR */
     exec_stack_push(stack,&cursor,0);
     for(uint32_t i=envp->count;i>0;i--)exec_stack_push(stack,&cursor,envp_user[i-1]);
     exec_stack_push(stack,&cursor,0);

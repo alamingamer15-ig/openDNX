@@ -34,8 +34,12 @@ typedef uint64_t dma_addr_t;
 #define __kernel
 #define __iomem
 #define __force
+#ifndef __init
 #define __init
+#endif
+#ifndef __exit
 #define __exit
+#endif
 #define __maybe_unused __attribute__((unused))
 #define __must_check __attribute__((warn_unused_result))
 #define __packed __attribute__((packed))

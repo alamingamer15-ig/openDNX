@@ -180,6 +180,7 @@ static int64_t linux_sys_newfstatat(uint64_t dirfd,uint64_t user_path,uint64_t u
 }
 
 typedef struct { uint64_t current, maximum; } linux_rlimit_t;
+#define LINUX_RLIMIT_STACK  3u
 #define LINUX_RLIMIT_NOFILE 7u
 #define DNL_PROCESS_FD_LIMIT 32ull
 
@@ -200,10 +201,18 @@ static int64_t linux_sys_access(uint64_t user_path, uint64_t mode) {
 }
 
 static int64_t linux_sys_getrlimit(uint64_t resource, uint64_t user_limit) {
-    if (resource != LINUX_RLIMIT_NOFILE) return -22;
     dnl_address_space_t *space = process_get_address_space(process_current_pid());
     if (!space) return -14;
-    const linux_rlimit_t limit = { DNL_PROCESS_FD_LIMIT, DNL_PROCESS_FD_LIMIT };
+    linux_rlimit_t limit;
+    if (resource == LINUX_RLIMIT_NOFILE) {
+        limit.current = DNL_PROCESS_FD_LIMIT;
+        limit.maximum = DNL_PROCESS_FD_LIMIT;
+    } else if (resource == LINUX_RLIMIT_STACK) {
+        limit.current = 4u * DNL_PAGE_SIZE;
+        limit.maximum = 4u * DNL_PAGE_SIZE;
+    } else {
+        return -22;
+    }
     return copy_to_user(space, user_limit, &limit, sizeof(limit)) == 0 ? 0 : -14;
 }
 
@@ -261,7 +270,7 @@ static int64_t linux_sys_getcpu(uint64_t user_cpu, uint64_t user_node) {
     return 0;
 }
 static int64_t linux_sys_clock_gettime(int64_t clock_id, uint64_t user_timespec) {
-    if (clock_id != 1) return -22;
+    if (clock_id != 0 && clock_id != 1 && clock_id != 4) return -22;
     dnl_address_space_t *space = process_get_address_space(process_current_pid());
     if (!space) return -14;
     const uint64_t ticks = scheduler_ticks();
@@ -534,6 +543,253 @@ static int64_t linux_sys_wait4(int64_t selector,uint64_t user_status,
     }
 }
 
+
+/* --- BusyBox hush / static musl ELF64 compatibility syscalls --- */
+#define LINUX_ARCH_SET_FS 0x1002u
+#define LINUX_ARCH_GET_FS 0x1003u
+#define IA32_FS_BASE_MSR  0xC0000100u
+#define LINUX_TCGETS      0x5401u
+#define LINUX_TIOCGWINSZ  0x5413u
+
+typedef struct {
+    uint64_t iov_base;
+    uint64_t iov_len;
+} linux_iovec_t;
+
+typedef struct {
+    uint16_t ws_row;
+    uint16_t ws_col;
+    uint16_t ws_xpixel;
+    uint16_t ws_ypixel;
+} linux_winsize_t;
+
+typedef struct {
+    uint32_t c_iflag, c_oflag, c_cflag, c_lflag;
+    uint8_t c_line;
+    uint8_t c_cc[32];
+    uint32_t c_ispeed, c_ospeed;
+} linux_termios_t;
+
+static void wrmsr_u64(uint32_t msr, uint64_t val) {
+    uint32_t lo = (uint32_t)(val & 0xffffffffu);
+    uint32_t hi = (uint32_t)(val >> 32);
+    __asm__ volatile("wrmsr" : : "c"(msr), "a"(lo), "d"(hi));
+}
+
+static uint64_t rdmsr_u64(uint32_t msr) {
+    uint32_t lo, hi;
+    __asm__ volatile("rdmsr" : "=a"(lo), "=d"(hi) : "c"(msr));
+    return ((uint64_t)hi << 32) | (uint64_t)lo;
+}
+
+static int64_t linux_sys_arch_prctl(uint64_t code, uint64_t addr) {
+    dnl_address_space_t *s = process_get_address_space(process_current_pid());
+    if (code == LINUX_ARCH_SET_FS) {
+        /* Canonical lower-half user address check. */
+        if (addr >= 0x0000800000000000ull)
+            return -22; /* -EINVAL */
+        wrmsr_u64(IA32_FS_BASE_MSR, addr);
+        return 0;
+    }
+    if (code == LINUX_ARCH_GET_FS) {
+        uint64_t fs = rdmsr_u64(IA32_FS_BASE_MSR);
+        if (!s || copy_to_user(s, addr, &fs, sizeof(fs)) != 0)
+            return -14; /* -EFAULT */
+        return 0;
+    }
+    return -22; /* -EINVAL */
+}
+
+static int64_t linux_sys_writev(uint64_t fd, uint64_t user_iov, uint64_t iovcnt) {
+    dnl_address_space_t *s = process_get_address_space(process_current_pid());
+    if (!s) return -14;
+    if (iovcnt == 0u) return 0;
+    if (iovcnt > 1024u) return -22;
+    int64_t total = 0;
+    for (uint64_t i = 0; i < iovcnt; ++i) {
+        linux_iovec_t iov;
+        if (user_iov > UINT64_MAX - i * sizeof(iov) ||
+            copy_from_user(s, &iov, user_iov + i * sizeof(iov), sizeof(iov)) != 0)
+            return total > 0 ? total : -14;
+        if (iov.iov_len == 0u) continue;
+        int64_t w = linux_sys_write(fd, iov.iov_base, iov.iov_len);
+        if (w < 0) return total > 0 ? total : w;
+        total += w;
+        if ((uint64_t)w < iov.iov_len) break;
+    }
+    return total;
+}
+
+static int64_t linux_sys_readv(uint64_t fd, uint64_t user_iov, uint64_t iovcnt) {
+    dnl_address_space_t *s = process_get_address_space(process_current_pid());
+    if (!s) return -14;
+    if (iovcnt == 0u) return 0;
+    if (iovcnt > 1024u) return -22;
+    int64_t total = 0;
+    for (uint64_t i = 0; i < iovcnt; ++i) {
+        linux_iovec_t iov;
+        if (user_iov > UINT64_MAX - i * sizeof(iov) ||
+            copy_from_user(s, &iov, user_iov + i * sizeof(iov), sizeof(iov)) != 0)
+            return total > 0 ? total : -14;
+        if (iov.iov_len == 0u) continue;
+        int64_t r = linux_sys_read(fd, iov.iov_base, iov.iov_len);
+        if (r < 0) return total > 0 ? total : r;
+        total += r;
+        if ((uint64_t)r < iov.iov_len) break;
+    }
+    return total;
+}
+
+static int64_t linux_sys_ioctl(uint64_t fd, uint64_t req, uint64_t arg) {
+    dnl_address_space_t *s = process_get_address_space(process_current_pid());
+    if (!s) return -14;
+    if (fd > 2u) return -25; /* -ENOTTY */
+    if (req == LINUX_TIOCGWINSZ) {
+        linux_winsize_t ws = { 25u, 80u, 0u, 0u };
+        return copy_to_user(s, arg, &ws, sizeof(ws)) == 0 ? 0 : -14;
+    }
+    if (req == LINUX_TCGETS) {
+        linux_termios_t tio;
+        uint8_t *p = (uint8_t *)&tio;
+        for (size_t i = 0; i < sizeof(tio); ++i) p[i] = 0;
+        tio.c_iflag = 0x0500u; /* ICRNL | IXON */
+        tio.c_oflag = 0x0005u; /* OPOST | ONLCR */
+        tio.c_cflag = 0x00bfu; /* B38400 | CS8 | CREAD | HUPCL */
+        tio.c_lflag = 0x8a3bu; /* ISIG | ICANON | ECHO | ... */
+        tio.c_cc[0] = 3u;  /* VINTR */
+        tio.c_cc[2] = 127u;/* VERASE */
+        tio.c_cc[4] = 4u;  /* VEOF */
+        return copy_to_user(s, arg, &tio, sizeof(tio)) == 0 ? 0 : -14;
+    }
+    if (req == 0x540fu) { /* TIOCGPGRP */
+        int32_t pgid = (int32_t)process_current_pid();
+        return copy_to_user(s, arg, &pgid, sizeof(pgid)) == 0 ? 0 : -14;
+    }
+    if (req == 0x5410u) { /* TIOCSPGRP */
+        return 0;
+    }
+    return -25; /* -ENOTTY */
+}
+
+static int64_t linux_sys_getcwd(uint64_t user_buf, uint64_t size) {
+    dnl_address_space_t *s = process_get_address_space(process_current_pid());
+    static const char root[2] = "/";
+    if (!s || !user_buf) return -14;
+    if (size < 2u) return -34; /* -ERANGE */
+    return copy_to_user(s, user_buf, root, sizeof(root)) == 0 ? 2 : -14;
+}
+
+static int64_t linux_sys_chdir(uint64_t user_path) {
+    dnl_address_space_t *s = process_get_address_space(process_current_pid());
+    char path[256];
+    dnl_linux_stat_t st;
+    int r = copy_user_path(s, user_path, path, sizeof(path));
+    if (r) return r;
+    if (path[0] == '/' && path[1] == '\0') return 0;
+    r = dnl_vfs_stat(process_current_pid(), path, &st);
+    if (r) return r;
+    if ((st.st_mode & 0170000u) != 0040000u) return -20; /* -ENOTDIR */
+    return 0;
+}
+
+static int64_t linux_sys_rt_sigaction(int64_t sig, uint64_t act,
+                                      uint64_t oldact, uint64_t sigsetsize) {
+    dnl_address_space_t *s = process_get_address_space(process_current_pid());
+    (void)act;
+    if (!s) return -14;
+    if (sigsetsize != 8u || sig < 1 || sig > 64) return -22;
+    if (oldact) {
+        uint8_t zero[32];
+        for (size_t i = 0; i < sizeof(zero); ++i) zero[i] = 0;
+        if (copy_to_user(s, oldact, zero, sizeof(zero)) != 0) return -14;
+    }
+    return 0;
+}
+
+static int64_t linux_sys_rt_sigprocmask(int64_t how, uint64_t set,
+                                        uint64_t oldset, uint64_t sigsetsize) {
+    dnl_address_space_t *s = process_get_address_space(process_current_pid());
+    (void)how;
+    (void)set;
+    if (!s) return -14;
+    if (sigsetsize != 8u) return -22;
+    if (oldset) {
+        uint64_t zero = 0u;
+        if (copy_to_user(s, oldset, &zero, sizeof(zero)) != 0) return -14;
+    }
+    return 0;
+}
+
+
+static int64_t linux_sys_time(uint64_t user_tloc) {
+    const int64_t secs = (int64_t)(scheduler_ticks() / PIT_FREQUENCY);
+    if (user_tloc) {
+        dnl_address_space_t *s = process_get_address_space(process_current_pid());
+        if (!s || copy_to_user(s, user_tloc, &secs, sizeof(secs)) != 0)
+            return -14;
+    }
+    return secs;
+}
+
+static int64_t linux_sys_getrandom(uint64_t user_buf, uint64_t len, uint32_t flags) {
+    (void)flags;
+    dnl_address_space_t *s = process_get_address_space(process_current_pid());
+    if (!s || (len && !user_buf)) return -14;
+    if (len > 4096u) len = 4096u;
+    uint64_t state = scheduler_ticks() ^ (process_current_pid() * 0x9e3779b97f4a7c15ull) ^ 0x517cc1b727220a95ull;
+    uint8_t buf[128];
+    uint64_t done = 0;
+    while (done < len) {
+        size_t chunk = (size_t)(len - done);
+        if (chunk > sizeof(buf)) chunk = sizeof(buf);
+        for (size_t i = 0; i < chunk; ++i) {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            buf[i] = (uint8_t)(state & 0xffu);
+        }
+        if (copy_to_user(s, user_buf + done, buf, chunk) != 0)
+            return done ? (int64_t)done : -14;
+        done += chunk;
+    }
+    return (int64_t)done;
+}
+
+static int64_t linux_sys_pread64(uint64_t fd, uint64_t buf, uint64_t count, int64_t offset) {
+    if (offset < 0 || fd < 3 || fd >= 32) return fd < 3 ? -29 : -22;
+    const uint64_t pid = process_current_pid();
+    const int64_t saved = dnl_vfs_lseek(pid, (int)fd, 0, 1);
+    if (saved < 0) return saved;
+    if (dnl_vfs_lseek(pid, (int)fd, offset, 0) < 0) return -22;
+    const int64_t r = linux_sys_read(fd, buf, count);
+    (void)dnl_vfs_lseek(pid, (int)fd, saved, 0);
+    return r;
+}
+
+static int64_t linux_sys_pwrite64(uint64_t fd, uint64_t buf, uint64_t count, int64_t offset) {
+    if (offset < 0 || fd < 3 || fd >= 32) return fd < 3 ? -29 : -22;
+    const uint64_t pid = process_current_pid();
+    const int64_t saved = dnl_vfs_lseek(pid, (int)fd, 0, 1);
+    if (saved < 0) return saved;
+    if (dnl_vfs_lseek(pid, (int)fd, offset, 0) < 0) return -22;
+    const int64_t w = linux_sys_write(fd, buf, count);
+    (void)dnl_vfs_lseek(pid, (int)fd, saved, 0);
+    return w;
+}
+
+static int64_t linux_sys_futex(uint64_t uaddr, int32_t op, uint32_t val) {
+    (void)uaddr;
+    const int32_t cmd = op & 0x7f;
+    if (cmd == 1) /* FUTEX_WAKE */
+        return 0;
+    if (cmd == 0) { /* FUTEX_WAIT */
+        (void)val;
+        scheduler_yield();
+        return -11; /* -EAGAIN */
+    }
+    return -38; /* -ENOSYS */
+}
+
 int64_t dnl_x86_64_syscall_dispatch(
     dnl_x86_64_syscall_frame_t *frame) {
     if (!frame)
@@ -562,6 +818,47 @@ int64_t dnl_x86_64_syscall_dispatch(
         return linux_sys_open(frame->rdi,(uint32_t)frame->rsi,(uint32_t)frame->rdx);
     case DNL_LINUX_X86_64_NR_OPENAT:
         return linux_sys_openat(frame->rdi,frame->rsi,(uint32_t)frame->rdx,(uint32_t)frame->r10);
+    case DNL_LINUX_X86_64_NR_ARCH_PRCTL:
+        return linux_sys_arch_prctl(frame->rdi, frame->rsi);
+    case DNL_LINUX_X86_64_NR_SET_TID_ADDRESS:
+        return (int64_t)process_current_tid();
+    case DNL_LINUX_X86_64_NR_SET_ROBUST_LIST:
+        return (frame->rsi == 0u || frame->rsi == 24u) ? 0 : -22;
+    case DNL_LINUX_X86_64_NR_WRITEV:
+        return linux_sys_writev(frame->rdi, frame->rsi, frame->rdx);
+    case DNL_LINUX_X86_64_NR_READV:
+        return linux_sys_readv(frame->rdi, frame->rsi, frame->rdx);
+    case DNL_LINUX_X86_64_NR_IOCTL:
+        return linux_sys_ioctl(frame->rdi, frame->rsi, frame->rdx);
+    case DNL_LINUX_X86_64_NR_PIPE:
+        return linux_sys_pipe2(frame->rdi, 0u);
+    case DNL_LINUX_X86_64_NR_DUP:
+        return dnl_vfs_dup(process_current_pid(), (int)frame->rdi);
+    case DNL_LINUX_X86_64_NR_DUP2:
+        return dnl_vfs_dup2(process_current_pid(), (int)frame->rdi, (int)frame->rsi);
+    case DNL_LINUX_X86_64_NR_DUP3:
+        return dnl_vfs_dup3(process_current_pid(), (int)frame->rdi, (int)frame->rsi, (uint32_t)frame->rdx);
+    case DNL_LINUX_X86_64_NR_FCNTL:
+        return dnl_vfs_fcntl(process_current_pid(), (int)frame->rdi, (int)frame->rsi, frame->rdx);
+    case DNL_LINUX_X86_64_NR_GETCWD:
+        return linux_sys_getcwd(frame->rdi, frame->rsi);
+    case DNL_LINUX_X86_64_NR_CHDIR:
+        return linux_sys_chdir(frame->rdi);
+    case DNL_LINUX_X86_64_NR_RT_SIGACTION:
+        return linux_sys_rt_sigaction((int64_t)frame->rdi, frame->rsi, frame->rdx, frame->r10);
+    case DNL_LINUX_X86_64_NR_RT_SIGPROCMASK:
+        return linux_sys_rt_sigprocmask((int64_t)frame->rdi, frame->rsi, frame->rdx, frame->r10);
+    case DNL_LINUX_X86_64_NR_VFORK:
+        return process_fork(frame);
+    case DNL_LINUX_X86_64_NR_FACCESSAT:
+        if ((int64_t)frame->rdi != -100) return -38;
+        return linux_sys_access(frame->rsi, frame->rdx);
+    case DNL_LINUX_X86_64_NR_SETPGID:
+        return 0;
+    case DNL_LINUX_X86_64_NR_GETPGRP:
+        return (int64_t)process_current_pid();
+    case DNL_LINUX_X86_64_NR_SETSID:
+        return (int64_t)process_current_pid();
     case DNL_LINUX_X86_64_NR_PIPE2:
         return linux_sys_pipe2(frame->rdi,(uint32_t)frame->rsi);
     case DNL_LINUX_X86_64_NR_CLOSE:
@@ -614,6 +911,22 @@ int64_t dnl_x86_64_syscall_dispatch(
     case DNL_LINUX_X86_64_NR_GETEGID: return linux_sys_getegid();
     case DNL_LINUX_X86_64_NR_UNAME: return linux_sys_uname(frame->rdi);
     case DNL_LINUX_X86_64_NR_GETCPU: return linux_sys_getcpu(frame->rdi, frame->rsi);
+    case DNL_LINUX_X86_64_NR_TIME:
+        return linux_sys_time(frame->rdi);
+    case DNL_LINUX_X86_64_NR_PREAD64:
+        return linux_sys_pread64(frame->rdi, frame->rsi, frame->rdx, (int64_t)frame->r10);
+    case DNL_LINUX_X86_64_NR_PWRITE64:
+        return linux_sys_pwrite64(frame->rdi, frame->rsi, frame->rdx, (int64_t)frame->r10);
+    case DNL_LINUX_X86_64_NR_GETRANDOM:
+        return linux_sys_getrandom(frame->rdi, frame->rsi, (uint32_t)frame->rdx);
+    case DNL_LINUX_X86_64_NR_FUTEX:
+        return linux_sys_futex(frame->rdi, (int32_t)frame->rsi, (uint32_t)frame->rdx);
+    case DNL_LINUX_X86_64_NR_SIGALTSTACK:
+        return 0;
+    case DNL_LINUX_X86_64_NR_KILL:
+    case DNL_LINUX_X86_64_NR_TKILL:
+    case DNL_LINUX_X86_64_NR_TGKILL:
+        return 0;
     case DNL_LINUX_X86_64_NR_CLOCK_GETTIME:
         return linux_sys_clock_gettime((int64_t)frame->rdi, frame->rsi);
     case DNL_LINUX_X86_64_NR_NANOSLEEP:

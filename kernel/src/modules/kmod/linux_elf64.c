@@ -66,6 +66,11 @@ static int string_equals(const char *left, const char *right) {
     while (left[i] && right[i] && left[i] == right[i]) ++i;
     return left[i] == '\0' && right[i] == '\0';
 }
+static int key_matches(const char *cursor, size_t key_length, const char *key) {
+    for (size_t i = 0; i < key_length; ++i)
+        if (cursor[i] != key[i]) return 0;
+    return key[key_length] == '\0';
+}
 static void copy_field(char *out, size_t capacity,
                        const char *value, size_t value_capacity) {
     if (!capacity) return;
@@ -91,7 +96,7 @@ static int parse_modinfo(const uint8_t *image, const elf64_shdr_t *section,
         if (key_length < length) {
             const char *value = cursor + key_length + 1u;
             size_t value_length = length - key_length - 1u;
-#define KEY_IS(k) (key_length == sizeof(k) - 1u && string_equals(cursor, k))
+#define KEY_IS(k) (key_length == sizeof(k) - 1u && key_matches(cursor, key_length, k))
             if (KEY_IS("name"))
                 copy_field(info->name, sizeof(info->name), value, value_length);
             else if (KEY_IS("license"))

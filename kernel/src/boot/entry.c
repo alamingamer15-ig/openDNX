@@ -3,6 +3,7 @@
 #define MULTIBOOT2_BOOT_MAGIC 0x36d76289u
 #define TAG_CMDLINE 1u
 #define TAG_BOOTLOADER 2u
+#define TAG_MODULE 3u
 #define TAG_MEMORY_MAP 6u
 #define TAG_FRAMEBUFFER 8u
 #define TAG_ACPI_OLD 14u
@@ -11,6 +12,10 @@
 
 struct multiboot_tag { uint32_t type, size; };
 struct multiboot_info { uint32_t total_size, reserved; };
+struct multiboot_module_tag {
+    uint32_t type, size, mod_start, mod_end;
+    char string[];
+};
 struct multiboot_mmap_tag {
     uint32_t type, size, entry_size, entry_version;
 };
@@ -28,6 +33,7 @@ struct __attribute__((packed)) multiboot_framebuffer_tag {
 };
 
 static dnl_memory_region_t memory_regions[MAX_MEMORY_REGIONS];
+static dnl_boot_module_t boot_modules[DNL_MAX_BOOT_MODULES];
 static dnl_framebuffer_t framebuffer;
 static int has_framebuffer;
 static uintptr_t acpi_rsdp_address;
@@ -51,6 +57,7 @@ _Noreturn void kernel_entry(uint32_t magic, uintptr_t multiboot_info) {
     const char *bootloader_name = "GRUB";
     const char *command_line = 0;
     uint64_t region_count = 0;
+    uint64_t module_count = 0;
     const uintptr_t end = multiboot_info + info->total_size;
     uintptr_t cursor = multiboot_info + sizeof(*info);
 
@@ -64,6 +71,22 @@ _Noreturn void kernel_entry(uint32_t magic, uintptr_t multiboot_info) {
             command_line = (const char *)(cursor + sizeof(*tag));
         } else if (tag->type == TAG_BOOTLOADER) {
             bootloader_name = (const char *)(cursor + sizeof(*tag));
+        } else if (tag->type == TAG_MODULE &&
+                   tag->size >= sizeof(struct multiboot_module_tag) &&
+                   module_count < DNL_MAX_BOOT_MODULES) {
+            const struct multiboot_module_tag *mod =
+                (const struct multiboot_module_tag *)tag;
+            if (mod->mod_end >= mod->mod_start) {
+                const char *cmdline =
+                    (tag->size > sizeof(struct multiboot_module_tag))
+                        ? mod->string
+                        : "";
+                boot_modules[module_count++] = (dnl_boot_module_t) {
+                    (uint64_t)mod->mod_start,
+                    (uint64_t)mod->mod_end,
+                    cmdline
+                };
+            }
         } else if (tag->type == TAG_MEMORY_MAP &&
                    tag->size >= sizeof(struct multiboot_mmap_tag)) {
             const struct multiboot_mmap_tag *map =
@@ -131,7 +154,9 @@ _Noreturn void kernel_entry(uint32_t magic, uintptr_t multiboot_info) {
         .bootloader_info_size = multiboot_size,
         .acpi_rsdp_address = acpi_rsdp_address,
         .acpi_rsdp_size = acpi_rsdp_size,
-        .reserved2 = 0
+        .reserved2 = 0,
+        .module_count = module_count,
+        .modules = module_count ? boot_modules : 0
     };
     kernel_main(&boot_info);
 }
