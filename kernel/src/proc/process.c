@@ -512,7 +512,7 @@ int process_create_user_elf(uint64_t parent_pid, const uint8_t *image,
         top_page[DNL_PAGE_SIZE - 16u + i] = (uint8_t)(ticks_seed >> (i * 8u));
         top_page[DNL_PAGE_SIZE - 8u + i] = (uint8_t)((ticks_seed ^ 0xa5a55a5a55aa1234ull) >> (i * 8u));
     }
-    static const char default_argv0[] = "hush";
+    static const char default_argv0[] = "ash";
     for (uint32_t i = 0; i < sizeof(default_argv0); ++i)
         top_page[DNL_PAGE_SIZE - 32u + i] = (uint8_t)default_argv0[i];
     volatile uint64_t *sw = (volatile uint64_t *)(uintptr_t)(top_page_phys + DNL_PAGE_SIZE - 32u - 28u * sizeof(uint64_t));
