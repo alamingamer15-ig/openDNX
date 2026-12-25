@@ -43,8 +43,8 @@ $(COREUTILS): scripts/build-coreutils.sh
 init: $(INIT_ELF)
 apps: $(INIT_ELF) $(HELLO_ELF)
 initramfs: $(INITRAMFS)
-$(INITRAMFS): $(BUSYBOX) $(COREUTILS) $(INIT_ELF) $(HELLO_ELF) $(MODULES) scripts/make-initramfs.sh
-	env -u BASH_ENV bash scripts/make-initramfs.sh $@
+$(INITRAMFS): $(BUSYBOX) $(INIT_ELF) scripts/build-alpine-initramfs.sh
+	bash scripts/build-alpine-initramfs.sh $@ "$(BUSYBOX)" "$(INIT_ELF)"
 userspace: $(BUSYBOX) $(COREUTILS) $(INIT_ELF) $(HELLO_ELF)
 $(BUSYBOX): scripts/build-busybox.sh
 	bash scripts/build-busybox.sh
