@@ -5,7 +5,7 @@
 #include <stdint.h>
 
 #define DNL_HEAP_ALIGNMENT 16u
-#define DNL_HEAP_CAPACITY (1024u * 1024u)
+#define DNL_HEAP_CAPACITY (32u * 1024u * 1024u)
 
 void heap_init(void);
 void *kmalloc(size_t size);
