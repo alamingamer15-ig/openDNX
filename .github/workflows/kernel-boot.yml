@@ -47,7 +47,7 @@ jobs:
           sudo apt-get install --no-install-recommends -y \
             grub-pc-bin grub-efi-amd64-bin grub-common xorriso mtools \
             qemu-system-x86 ovmf e2fsprogs musl-tools linux-libc-dev wget bzip2 xz-utils
-      - name: Build x86_64 kernel, modules, ash initramfs, ISO, and ext2 image
+      - name: Build x86_64 kernel, modules, Alpine initramfs, ISO, and ext2 image
         run: |
           make -j"$(nproc)" kernel modules apps busybox coreutils initramfs iso disk-image
           readelf -s build/kernel.elf | grep -q elf64_load_process
@@ -56,6 +56,8 @@ jobs:
           test -f build/busybox
           test -f build/coreutils
           test -f build/initramfs.cpio
+          grep -a -q 'etc/alpine-release' build/initramfs.cpio
+          grep -a -q 'bin/ash' build/initramfs.cpio
           test -f build/hello_elf.elf
           ls -lh build/modules/*.ko build/initramfs.cpio build/busybox build/coreutils
           xorriso -indev build/def-not-linux.iso -report_el_torito plain
