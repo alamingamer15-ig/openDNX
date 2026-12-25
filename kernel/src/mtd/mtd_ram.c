@@ -74,7 +74,10 @@ static int flash_erase(dnl_mtd_device_t *mtd, uint64_t address,
 static int flash_is_bad(dnl_mtd_device_t *mtd, uint64_t address) {
     (void)mtd;
     if (address >= RAMFLASH_SIZE) return -22;
-    return ramflash_bad[address / RAMFLASH_ERASE_SIZE] ? 1 : 0;
+    lock_flash();
+    int bad = ramflash_bad[address / RAMFLASH_ERASE_SIZE] ? 1 : 0;
+    unlock_flash();
+    return bad;
 }
 static int flash_mark_bad(dnl_mtd_device_t *mtd, uint64_t address) {
     (void)mtd;
