@@ -16,10 +16,10 @@ if [[ -f build/initramfs.cpio ]]; then
     install -m 0644 build/initramfs.cpio "$ISO_ROOT/boot/initramfs.cpio"
 fi
 if [[ -n "$BUSYBOX_PATH" ]]; then
-    [[ -f "$BUSYBOX_PATH" ]] || { echo "BusyBox hush binary not found: $BUSYBOX_PATH (run 'make busybox' first)." >&2; exit 1; }
+    [[ -f "$BUSYBOX_PATH" ]] || { echo "BusyBox ash binary not found: $BUSYBOX_PATH (run 'make busybox' first)." >&2; exit 1; }
     install -m 0755 "$BUSYBOX_PATH" "$ISO_ROOT/boot/busybox"
     install -m 0755 "$BUSYBOX_PATH" "$ISO_ROOT/bin/busybox"
-    ln -sf busybox "$ISO_ROOT/bin/hush"
+    ln -sf busybox "$ISO_ROOT/bin/ash"
     ln -sf busybox "$ISO_ROOT/bin/sh"
 fi
 if [[ -n "$INIT_PATH" && -f "$INIT_PATH" ]]; then
@@ -41,4 +41,4 @@ if [[ -d build/modules ]]; then
     done
 fi
 grub-mkrescue -o "$OUTPUT_ISO" "$ISO_ROOT"
-echo "Created GRUB bootable ISO with BusyBox hush: $OUTPUT_ISO"
+echo "Created GRUB bootable ISO with BusyBox ash: $OUTPUT_ISO"
