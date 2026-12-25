@@ -6,7 +6,7 @@
 /* The VFS currently has two backing stores: a bounded in-memory namespace
  * (NODE_*) and a mounted ext2 volume (disk_fs). Disk nodes are opened as
  * kind==2 file descriptions; RAM nodes and pipes use the other kinds. */
-#define NODE_MAX 96u
+#define NODE_MAX 2048u
 #define PROC_MAX 16u
 #define FD_MAX 32u
 #define FILE_MAX 96u
