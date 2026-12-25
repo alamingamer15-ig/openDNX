@@ -148,7 +148,6 @@ uint64_t process_get_parent_pid(uint64_t pid) {
 }
 
 int process_init(void) {
-    if (dnl_vfs_init() != 0) return -1;
     const uint64_t flags = irq_save();
     for (uint32_t i = 0; i < PROCESS_MAX; ++i) {
         clear_process(&processes[i]);
