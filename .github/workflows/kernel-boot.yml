@@ -47,7 +47,7 @@ jobs:
           sudo apt-get install --no-install-recommends -y \
             grub-pc-bin grub-efi-amd64-bin grub-common xorriso mtools \
             qemu-system-x86 ovmf e2fsprogs musl-tools linux-libc-dev wget bzip2 xz-utils
-      - name: Build x86_64 kernel, modules, hush initramfs, ISO, and ext2 image
+      - name: Build x86_64 kernel, modules, ash initramfs, ISO, and ext2 image
         run: |
           make -j"$(nproc)" kernel modules apps busybox coreutils initramfs iso disk-image
           readelf -s build/kernel.elf | grep -q elf64_load_process
@@ -59,7 +59,7 @@ jobs:
           test -f build/hello_elf.elf
           ls -lh build/modules/*.ko build/initramfs.cpio build/busybox build/coreutils
           xorriso -indev build/def-not-linux.iso -report_el_torito plain
-          xorriso -indev build/def-not-linux.iso -find / | grep -E 'busybox|coreutils|initramfs\.cpio|hush|hello_elf|\.ko'
+          xorriso -indev build/def-not-linux.iso -find / | grep -E 'busybox|coreutils|initramfs\.cpio|ash|hello_elf|\.ko'
       - name: Boot BIOS and UEFI configurations
         run: |
           bash scripts/qemu-smoke-test.sh build/def-not-linux.iso
