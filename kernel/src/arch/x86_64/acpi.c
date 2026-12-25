@@ -47,7 +47,8 @@ static const rsdp_v2_t *find_rsdp(const void *override, uint32_t length) {
                 return v2;
         }
     }
-    const uint16_t ebda_segment = *(volatile const uint16_t *)(uintptr_t)0x40e;
+    uint16_t ebda_segment;
+    __asm__ volatile("movw 0x40e, %0" : "=r"(ebda_segment));
     const uintptr_t ebda = (uintptr_t)ebda_segment << 4;
     const uintptr_t ranges[2][2] = {
         { ebda, ebda ? ebda + 1024u : 0 },
@@ -63,7 +64,7 @@ static const rsdp_v2_t *find_rsdp(const void *override, uint32_t length) {
             if (v1->revision >= 2 && v2->length >= sizeof(*v2) &&
                 v2->length <= 4096u && checksum(v2, v2->length) == 0)
                 return v2;
-            return v2;
+            return (const rsdp_v2_t *)v1;
         }
     }
     return 0;
