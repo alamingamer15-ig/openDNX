@@ -45,6 +45,8 @@ int dnl_vfs_dup3(uint64_t pid,int oldfd,int newfd,uint32_t flags);
 int64_t dnl_vfs_fcntl(uint64_t pid,int fd,int cmd,uint64_t arg);
 int64_t dnl_vfs_read(uint64_t pid,int fd,void *buffer,size_t count);
 int64_t dnl_vfs_write(uint64_t pid,int fd,const void *buffer,size_t count);
+int64_t dnl_vfs_pread(uint64_t pid,int fd,void *buffer,size_t count,uint64_t offset);
+int64_t dnl_vfs_pwrite(uint64_t pid,int fd,const void *buffer,size_t count,uint64_t offset);
 int64_t dnl_vfs_lseek(uint64_t pid,int fd,int64_t offset,int whence);
 int dnl_vfs_fstat(uint64_t pid,int fd,dnl_linux_stat_t *status);
 int dnl_vfs_stat(uint64_t pid,const char *path,dnl_linux_stat_t *status);
