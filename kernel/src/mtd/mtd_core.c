@@ -84,7 +84,8 @@ static int64_t alias_read(dnl_device_t *device,uint64_t off,void *buf,uint64_t l
 }
 static int64_t alias_write(dnl_device_t *device,uint64_t off,const void *buf,uint64_t len){
     mtd_alias_t*a=device?(mtd_alias_t*)device->driver_data:0;
-    if(!a||!a->target)return -19;if(a->readonly)return -30;
+    if(!a||!a->target)return -19;
+    if(a->readonly)return -30;
     return mtd_dev_write(&a->target->device,off,buf,len);
 }
 static int alias_control(dnl_device_t *device,uint32_t cmd,void *arg){
