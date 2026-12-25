@@ -772,25 +772,21 @@ static int64_t linux_sys_ioctl(uint64_t fd, uint64_t req, uint64_t arg) {
 
 
 #undef IOCTL_RETURN
-static int64_t linux_sys_getcwd(uint64_t user_buf, uint64_t size) {
-    dnl_address_space_t *s = process_get_address_space(process_current_pid());
-    static const char root[2] = "/";
-    if (!s || !user_buf) return -14;
-    if (size < 2u) return -34; /* -ERANGE */
-    return copy_to_user(s, user_buf, root, sizeof(root)) == 0 ? 2 : -14;
+static int64_t linux_sys_getcwd(uint64_t user_buf,uint64_t size){
+    const uint64_t pid=process_current_pid();
+    dnl_address_space_t *space=process_get_address_space(pid);
+    if(!space||!user_buf)return -14;
+    char cwd[256];int length=dnl_vfs_getcwd(pid,cwd,sizeof(cwd));
+    if(length<0)return length;
+    if(size<(uint64_t)length)return -34;
+    return copy_to_user(space,user_buf,cwd,(size_t)length)==0?length:-14;
 }
 
-static int64_t linux_sys_chdir(uint64_t user_path) {
-    dnl_address_space_t *s = process_get_address_space(process_current_pid());
-    char path[256];
-    dnl_linux_stat_t st;
-    int r = copy_user_path(s, user_path, path, sizeof(path));
-    if (r) return r;
-    if (path[0] == '/' && path[1] == '\0') return 0;
-    r = dnl_vfs_stat(process_current_pid(), path, &st);
-    if (r) return r;
-    if ((st.st_mode & 0170000u) != 0040000u) return -20; /* -ENOTDIR */
-    return 0;
+static int64_t linux_sys_chdir(uint64_t user_path){
+    dnl_address_space_t *space=process_get_address_space(process_current_pid());
+    char path[256];int result=copy_user_path(space,user_path,path,sizeof(path));
+    if(result)return result;
+    return dnl_vfs_chdir(process_current_pid(),path);
 }
 
 static int64_t linux_sys_rt_sigaction(int64_t sig, uint64_t act,
