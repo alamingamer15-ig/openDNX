@@ -40,7 +40,7 @@ run_boot() {
            grep -Fq "openDNX# " "$log"; then
             cleanup
             qemu_pid=""
-            echo "QEMU ext2 boot $boot: ext2 persistence and BusyBox hush prompt checks passed."
+            echo "QEMU ext2 boot $boot: ext2 persistence and BusyBox ash prompt checks passed."
             return 0
         fi
         if ! kill -0 "$qemu_pid" 2>/dev/null; then
