@@ -82,7 +82,9 @@ int dnl_mtd_ioctl(dnl_mtd_device_t *mtd,uint32_t command,void *argument) {
             size_t left=(size_t)r->ooblen,offset=0;
             while(left){size_t chunk=left<mtd->oobsize?left:mtd->oobsize;size_t wrote=0;
                 int rc=dnl_mtd_write_oob(mtd,page,0,chunk,&wrote,(const uint8_t*)(uintptr_t)r->usr_oob+offset);
-                if(rc)return rc;if(wrote!=chunk)return -5;left-=chunk;offset+=chunk;page+=mtd->writesize;}
+                if(rc)return rc;
+                if(wrote!=chunk)return -5;
+                left-=chunk;offset+=chunk;page+=mtd->writesize;}
         }
         return 0;
     }
@@ -100,7 +102,9 @@ int dnl_mtd_ioctl(dnl_mtd_device_t *mtd,uint32_t command,void *argument) {
             size_t left=(size_t)r->ooblen,offset=0;
             while(left){size_t chunk=left<mtd->oobsize?left:mtd->oobsize;size_t got=0;
                 int rc=dnl_mtd_read_oob(mtd,page,0,chunk,&got,(uint8_t*)(uintptr_t)r->usr_oob+offset);
-                if(rc)return rc;if(got!=chunk)return -5;left-=chunk;offset+=chunk;page+=mtd->writesize;}
+                if(rc)return rc;
+                if(got!=chunk)return -5;
+                left-=chunk;offset+=chunk;page+=mtd->writesize;}
         }
         r->ecc_stats.uncorrectable_errors=mtd->ecc_failed;
         r->ecc_stats.corrected_bitflips=mtd->ecc_corrected;
