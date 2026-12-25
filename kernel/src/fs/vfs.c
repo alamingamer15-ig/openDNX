@@ -338,6 +338,28 @@ int64_t dnl_vfs_write(uint64_t pid,int fd,const void *buf,size_t count){
   of->offset+=count;if(of->offset>n->size)n->size=of->offset;unlock_fs(f);return (int64_t)count;
  }
 }
+int64_t dnl_vfs_pread(uint64_t pid,int fd,void *buf,size_t count,uint64_t offset){
+ if(!buf&&count)return -14;if(!count)return 0;
+ uint64_t f=lock_fs();file_t *of=get_file(proc(pid),fd);
+ if(!of){unlock_fs(f);return -9;}
+ if(of->kind==1||(of->flags&3u)==DNL_VFS_O_WRONLY){unlock_fs(f);return -29;}
+ int64_t result=0;
+ if(of->kind==2)result=dnl_ext2_read(disk_fs,&of->ext2_inode,offset,buf,count);
+ else if(of->kind==3){dnl_device_t *dev=of->device;result=dev&&dev->ops&&dev->ops->read?dev->ops->read(dev,offset,buf,count):-9;}
+ else{node_t *n=node(of->node);if(!n||n->type==NODE_DIR)result=-21;else if(offset<n->size){size_t length=count;if(length>n->size-offset)length=(size_t)(n->size-offset);for(size_t i=0;i<length;i++)((uint8_t*)buf)[i]=n->data[offset+i];result=(int64_t)length;}}
+ unlock_fs(f);return result;
+}
+int64_t dnl_vfs_pwrite(uint64_t pid,int fd,const void *buf,size_t count,uint64_t offset){
+ if(!buf&&count)return -14;if(!count)return 0;
+ uint64_t f=lock_fs();file_t *of=get_file(proc(pid),fd);
+ if(!of){unlock_fs(f);return -9;}
+ if(of->kind==1||(of->flags&3u)==DNL_VFS_O_RDONLY){unlock_fs(f);return -29;}
+ int64_t result=0;
+ if(of->kind==2)result=dnl_ext2_write(disk_fs,&of->ext2_inode,of->ext2_number,offset,buf,count);
+ else if(of->kind==3){dnl_device_t *dev=of->device;result=dev&&dev->ops&&dev->ops->write?dev->ops->write(dev,offset,buf,count):-9;}
+ else{node_t *n=node(of->node);if(!n||n->type==NODE_DIR)result=-21;else if(offset>DATA_MAX||count>DATA_MAX-offset)result=-28;else{size_t end=(size_t)offset+count;if(end>n->capacity){size_t capacity=n->capacity?n->capacity:256u;while(capacity<end){if(capacity>DATA_MAX/2u){capacity=DATA_MAX;break;}capacity*=2u;}uint8_t *grown=(uint8_t*)krealloc(n->data,capacity);if(!grown)result=-28;else{n->data=grown;n->capacity=capacity;}}if(result==0){if(offset>n->size)for(uint64_t i=n->size;i<offset;i++)n->data[i]=0;for(size_t i=0;i<count;i++)n->data[offset+i]=((const uint8_t*)buf)[i];if(end>n->size)n->size=end;result=(int64_t)count;}}}
+ unlock_fs(f);return result;
+}
 int64_t dnl_vfs_lseek(uint64_t pid,int fd,int64_t off,int whence){uint64_t f=lock_fs();file_t *of=get_file(proc(pid),fd);if(!of){unlock_fs(f);return -9;}if(of->kind==1){unlock_fs(f);return -29;}if(of->kind==3){uint64_t size=of->device&&of->device->ops&&of->device->ops->get_size?of->device->ops->get_size(of->device):0;if(!size||size>INT64_MAX){unlock_fs(f);return -29;}int64_t base=whence==0?0:whence==1?(int64_t)of->offset:whence==2?(int64_t)size:-1;if(base<0||(off<0&&off < -base)||(off>0&&base>INT64_MAX-off)){unlock_fs(f);return -22;}int64_t result=base+off;if(result<0||(uint64_t)result>size){unlock_fs(f);return -22;}of->offset=(uint64_t)result;unlock_fs(f);return result;}node_t *n=of->kind==2?0:node(of->node);int64_t size=of->kind==2?(int64_t)of->ext2_inode.size:(n?(int64_t)n->size:-1);int64_t base=whence==0?0:whence==1?(int64_t)of->offset:whence==2?size:-1;if(base<0||(off<0&&off < -base)||(off>0&&base>INT64_MAX-off)){unlock_fs(f);return -22;}int64_t result=base+off;if(result<0){unlock_fs(f);return -22;}of->offset=(uint64_t)result;unlock_fs(f);return result;}
 int dnl_vfs_fstat(uint64_t pid,int fd,dnl_linux_stat_t *s){
  uint64_t f=lock_fs();file_t *of=get_file(proc(pid),fd);int r=-9;
