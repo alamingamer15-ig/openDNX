@@ -25,7 +25,7 @@ fi
 
 # musl-tools on Debian/Ubuntu does not expose Linux UAPI headers in its include path.
 # Symlink the required UAPI directories (never glibc headers) and pass via -idirafter.
-UAPI_DIR="${ROOT}/build/musl-uapi"
+UAPI_DIR="${ROOT}/build/busybox-uapi"
 rm -rf "${UAPI_DIR}"
 mkdir -p "${UAPI_DIR}"
 for d in /usr/include/linux /usr/include/asm-generic; do
