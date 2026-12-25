@@ -857,8 +857,6 @@ int ext4_fs_put_inode_ref(struct ext4_inode_ref *ref)
 void ext4_fs_inode_blocks_init(struct ext4_fs *fs,
 			       struct ext4_inode_ref *inode_ref)
 {
-	struct ext4_inode *inode = inode_ref->inode;
-
 	/* Reset blocks array. For inode which is not directory or file, just
 	 * fill in blocks with 0 */
 	switch (ext4_inode_type(&fs->sb, inode_ref->inode)) {
