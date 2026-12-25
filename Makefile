@@ -43,9 +43,9 @@ $(COREUTILS): scripts/build-coreutils.sh
 init: $(INIT_ELF)
 apps: $(INIT_ELF) $(HELLO_ELF)
 initramfs: $(INITRAMFS)
-$(INITRAMFS): $(INIT_ELF) $(HELLO_ELF) $(MODULES) scripts/make-initramfs.sh
+$(INITRAMFS): $(BUSYBOX) $(COREUTILS) $(INIT_ELF) $(HELLO_ELF) $(MODULES) scripts/make-initramfs.sh
 	env -u BASH_ENV bash scripts/make-initramfs.sh $@
-userspace: $(BUSYBOX) $(COREUTILS) $(INIT_ELF)
+userspace: $(BUSYBOX) $(COREUTILS) $(INIT_ELF) $(HELLO_ELF)
 $(BUSYBOX): scripts/build-busybox.sh
 	bash scripts/build-busybox.sh
 $(INIT_ELF): userspace/init.S
@@ -101,13 +101,13 @@ $(BUILD_DIR)/aarch64/kernel.o: kernel/src/arch/aarch64/kernel.c
 	@mkdir -p $(dir $@)
 	$(AARCH64_CC) $(AARCH64_CFLAGS) $(CPPFLAGS) -c $< -o $@
 $(AARCH64_KERNEL): $(BUILD_DIR)/aarch64/boot.o $(BUILD_DIR)/aarch64/cpu.o $(BUILD_DIR)/aarch64/kernel.o kernel/linker/aarch64.ld
-	$(AARCH64_LD) -nostdlib -static -z max-page-size=0x1000 -T kernel/linker/aarch64.ld --build-id=none -o $@ $(BUILD_DIR)/aarch64/boot.o $(BUILD_DIR)/aarch64/cpu.o $(BUILD_DIR)/aarch64/kernel.o
+	$(AARCH64_LD) -nostdlib -static -z max-page-size=0x1000 -z noexecstack -T kernel/linker/aarch64.ld --build-id=none -o $@ $(BUILD_DIR)/aarch64/boot.o $(BUILD_DIR)/aarch64/cpu.o $(BUILD_DIR)/aarch64/kernel.o
 	@file $@
 $(AARCH64_IMAGE): $(AARCH64_KERNEL)
 	$(AARCH64_OBJCOPY) -O binary $< $@
 	@file $@
 iso: $(ISO)
-$(ISO): $(KERNEL) $(BUSYBOX) $(COREUTILS) $(INIT_ELF) $(HELLO_ELF) $(MODULES) grub/grub.cfg scripts/make-iso.sh
+$(ISO): $(KERNEL) $(INITRAMFS) $(BUSYBOX) $(COREUTILS) $(INIT_ELF) $(HELLO_ELF) $(MODULES) grub/grub.cfg scripts/make-iso.sh
 	bash scripts/make-iso.sh "$(KERNEL)" "$@" "$(BUSYBOX)" "$(INIT_ELF)" "$(HELLO_ELF)"
 iso-i686: $(I686_ISO)
 $(I686_ISO): $(I686_KERNEL) grub/grub-i686.cfg scripts/make-i686-iso.sh
@@ -118,7 +118,7 @@ $(DISK_IMAGE): $(BUSYBOX) $(COREUTILS) $(INIT_ELF) $(HELLO_ELF) $(MODULES)
 	@mkdir -p $(BUILD_DIR)
 	rm -f $@
 	truncate -s 64M $@
-	mke2fs -q -F -t ext2 -b 4096 -I 128 -O filetype,sparse_super,large_file $@
+	mke2fs -q -F -t ext2 -b 4096 -I 256 -O filetype,sparse_super,large_file $@
 	printf "openDNX ext2 VFS test\n" > $(BUILD_DIR)/ext2-fixture.txt
 	debugfs -w -R "write $(BUILD_DIR)/ext2-fixture.txt /readme.txt" $@ >/dev/null 2>&1
 	debugfs -w -R "mkdir /bin" $@ >/dev/null 2>&1
