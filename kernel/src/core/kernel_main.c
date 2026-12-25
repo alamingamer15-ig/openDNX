@@ -2000,7 +2000,6 @@ static void initramfs_unpack_boot_module(const dnl_boot_info_t *info) {
         serial_write("[initramfs] no Multiboot2 initramfs module found\n");
         return;
     }
-    (void)dnl_vfs_init();
     const size_t size = (size_t)(mod->end - mod->start);
     const int count = dnl_initramfs_unpack_cpio(
         DNL_PROCESS_KERNEL_PID, (const void *)(uintptr_t)mod->start, size);
@@ -2112,6 +2111,9 @@ _Noreturn void kernel_main(const dnl_boot_info_t *info) {
     heap_init();
     serial_write("[MM] initializing virtual memory manager\n");
     vmm_init();
+    if (dnl_vfs_init() != 0)
+        kernel_test_halt("VFS: namespace initialization failed");
+    serial_write("[VFS] namespace initialized\n");
     serial_write("[MM] memory managers online\n");
     if (dnl_kmod_init() != 0)
         kernel_test_halt("KMOD: module manager initialization failed");
@@ -2190,8 +2192,7 @@ _Noreturn void kernel_main(const dnl_boot_info_t *info) {
             }
         }
         if (mounted) {
-            if (dnl_vfs_init() == 0 &&
-                dnl_vfs_mount_ext2(&root_ext2) == 0) {
+            if (dnl_vfs_mount_ext2(&root_ext2) == 0) {
                 serial_write("[VFS] ext2 root backend attached\n");
                 if (ext2_vfs_write_chmod_self_test() == 0)
                     serial_write("[ext2] VFS disk write + chmod smoke test passed\n");
