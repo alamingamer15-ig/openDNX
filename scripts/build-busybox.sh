@@ -62,15 +62,13 @@ set_config() {
 }
 
 set_config CONFIG_STATIC y
-set_config CONFIG_HUSH y
-# SH_IS_* is a Kconfig choice. defconfig selects ash, so clear that choice
-# member (and the "none" member) before selecting hush as /bin/sh.
-set_config CONFIG_SH_IS_ASH n
+# Build BusyBox ash as both the explicit /bin/ash applet and the /bin/sh implementation.
+set_config CONFIG_ASH y
+set_config CONFIG_HUSH n
+set_config CONFIG_SH_IS_ASH y
+set_config CONFIG_SH_IS_HUSH n
 set_config CONFIG_SH_IS_NONE n
-set_config CONFIG_SH_IS_HUSH y
-set_config CONFIG_HUSH_INTERACTIVE y
-set_config CONFIG_HUSH_JOB n
-set_config CONFIG_HUSH_SAVEHISTORY n
+set_config CONFIG_ASH_OPTIMIZE_FOR_SIZE n
 set_config CONFIG_FEATURE_EDITING n
 set_config CONFIG_FEATURE_SH_STANDALONE y
 # The project supplies the Linux MTD UAPI headers; keep both flash utilities enabled.
@@ -92,4 +90,5 @@ if readelf -l "${OUTPUT}" | grep -Eq 'INTERP|DYNAMIC'; then
     echo "BusyBox must be a static executable without a dynamic linker." >&2
     exit 1
 fi
-printf 'Built static BusyBox hush at %s\n' "${OUTPUT}"
+"${OUTPUT}" --list | grep -Fxq ash || { echo "BusyBox ash applet was not built." >&2; exit 1; }
+printf 'Built static BusyBox ash at %s\n' "${OUTPUT}"
