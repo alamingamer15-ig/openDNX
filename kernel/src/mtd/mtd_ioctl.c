@@ -110,6 +110,7 @@ int dnl_mtd_ioctl(dnl_mtd_device_t *mtd,uint32_t command,void *argument) {
     if(command==MTD_IOWR('M',3,oob_buf_t)||command==MTD_IOWR('M',4,oob_buf_t)) {
         oob_buf_t *oob=argument;
         if(!oob||!oob->ptr||!oob->length||oob->length>4096u)return -22;
+        if(!mtd->writesize||!mtd->oobsize)return -95;
         uint64_t page=(uint64_t)oob->start-(oob->start%mtd->writesize);
         uint32_t offset=oob->start%mtd->writesize;
         size_t done=0;
@@ -122,6 +123,7 @@ int dnl_mtd_ioctl(dnl_mtd_device_t *mtd,uint32_t command,void *argument) {
     if(command==MTD_IOWR('M',21,oob_buf64_t)||command==MTD_IOWR('M',22,oob_buf64_t)) {
         oob_buf64_t *oob=argument;
         if(!oob||!oob->usr_ptr||!oob->length||oob->length>4096u)return -22;
+        if(!mtd->writesize||!mtd->oobsize)return -95;
         uint64_t page=oob->start-(oob->start%mtd->writesize);
         uint32_t offset=(uint32_t)(oob->start%mtd->writesize);
         size_t done=0;
