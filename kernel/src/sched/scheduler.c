@@ -55,6 +55,17 @@ static dnl_task_t *current_task(void) {
     return __atomic_load_n(&current_tasks[current_cpu()], __ATOMIC_ACQUIRE);
 }
 
+#define IA32_FS_BASE_MSR 0xC0000100u
+static uint64_t read_fs_base(void) {
+    uint32_t low, high;
+    __asm__ volatile("rdmsr" : "=a"(low), "=d"(high) : "c"(IA32_FS_BASE_MSR));
+    return ((uint64_t)high << 32) | low;
+}
+static void write_fs_base(uint64_t value) {
+    uint32_t low = (uint32_t)value, high = (uint32_t)(value >> 32);
+    __asm__ volatile("wrmsr" : : "c"(IA32_FS_BASE_MSR), "a"(low), "d"(high));
+}
+
 static uint32_t task_index(const dnl_task_t *task) {
     const uintptr_t address = (uintptr_t)task;
     const uintptr_t begin = (uintptr_t)&tasks[0];
@@ -140,6 +151,7 @@ static void reclaim_terminated_tasks(void) {
         task->stack_physical = 0;
         task->privilege_stack_top = 0;
         task->saved_stack_pointer = 0;
+        task->fs_base = 0;
         task->address_space = 0;
         task->entry = 0;
         task->argument = 0;
@@ -226,6 +238,8 @@ static void switch_from_current(uint32_t cpu, uint64_t flags) {
     unlock_scheduler();
 
     if (next != previous) {
+        previous->fs_base = read_fs_base();
+        write_fs_base(next->fs_base);
         const uint64_t kernel_stack_top = next->privilege_stack_top
             ? next->privilege_stack_top
             : (uint64_t)(uintptr_t)boot_stack_top;
@@ -253,6 +267,7 @@ void scheduler_init(void) {
         tasks[i].stack_physical = 0;
         tasks[i].privilege_stack_top = 0;
         tasks[i].saved_stack_pointer = 0;
+        tasks[i].fs_base = 0;
         tasks[i].address_space = 0;
         tasks[i].wake_deadline = 0;
         tasks[i].affinity = 0;
@@ -278,6 +293,7 @@ void scheduler_init(void) {
             ? (uint64_t)(uintptr_t)boot_stack_top
             : (local ? local->kernel_stack_top : 0);
         idle->saved_stack_pointer = 0;
+        idle->fs_base = 0;
         idle->address_space = 0;
         idle->wake_deadline = 0;
         idle->entry = 0;
@@ -341,6 +357,7 @@ int scheduler_create_task(dnl_task_entry_t entry, void *argument,
         initial[i] = 0;
     initial[6] = (uint64_t)(uintptr_t)scheduler_task_trampoline;
     task->saved_stack_pointer = (uint64_t)(uintptr_t)initial;
+    task->fs_base = 0;
     run_queue_enqueue(task);
     __atomic_add_fetch(&created_count, 1u, __ATOMIC_RELEASE);
     const int id = (int)task->id;
