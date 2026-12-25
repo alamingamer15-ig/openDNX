@@ -255,7 +255,7 @@ static int64_t linux_sys_geteuid(void) { return 0; }
 static int64_t linux_sys_getegid(void) { return 0; }
 static int64_t linux_sys_uname(uint64_t user_name) {
     static const linux_utsname_t name = {
-        "Linux", "def-not-linux", "7.2.0-dnl", "#1 SMP", "x86_64", "(none)"
+        "Linux", "def-not-linux", "4.0", "#1 SMP", "x86_64", "(none)"
     };
     dnl_address_space_t *space = process_get_address_space(process_current_pid());
     if (!space || copy_to_user(space, user_name, &name, sizeof(name)) != 0)
