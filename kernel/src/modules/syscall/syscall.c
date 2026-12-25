@@ -856,26 +856,34 @@ static int64_t linux_sys_getrandom(uint64_t user_buf, uint64_t len, uint32_t fla
     return (int64_t)done;
 }
 
-static int64_t linux_sys_pread64(uint64_t fd, uint64_t buf, uint64_t count, int64_t offset) {
-    if (offset < 0 || fd < 3 || fd >= 32) return fd < 3 ? -29 : -22;
-    const uint64_t pid = process_current_pid();
-    const int64_t saved = dnl_vfs_lseek(pid, (int)fd, 0, 1);
-    if (saved < 0) return saved;
-    if (dnl_vfs_lseek(pid, (int)fd, offset, 0) < 0) return -22;
-    const int64_t r = linux_sys_read(fd, buf, count);
-    (void)dnl_vfs_lseek(pid, (int)fd, saved, 0);
-    return r;
+static int64_t linux_sys_pread64(uint64_t fd,uint64_t user,uint64_t count,int64_t offset){
+    if(offset<0||fd<3||fd>=32)return fd<3?-29:-22;
+    if(!count)return 0;if(count>LINUX_MAX_RW_COUNT)count=LINUX_MAX_RW_COUNT;
+    dnl_address_space_t *space=process_get_address_space(process_current_pid());
+    if(!space||user>UINT64_MAX-count||vmm_user_range_valid(space,user,count,1))return -14;
+    uint8_t buffer[128];uint64_t done=0,pid=process_current_pid();
+    while(done<count){size_t chunk=(size_t)(count-done);if(chunk>sizeof(buffer))chunk=sizeof(buffer);
+        int64_t got=dnl_vfs_pread(pid,(int)fd,buffer,chunk,(uint64_t)offset+done);
+        if(got<0)return done?(int64_t)done:got;if(!got)break;
+        if(copy_to_user(space,user+done,buffer,(size_t)got))return done?(int64_t)done:-14;
+        done+=(uint64_t)got;if((size_t)got<chunk)break;
+    }
+    return (int64_t)done;
 }
 
-static int64_t linux_sys_pwrite64(uint64_t fd, uint64_t buf, uint64_t count, int64_t offset) {
-    if (offset < 0 || fd < 3 || fd >= 32) return fd < 3 ? -29 : -22;
-    const uint64_t pid = process_current_pid();
-    const int64_t saved = dnl_vfs_lseek(pid, (int)fd, 0, 1);
-    if (saved < 0) return saved;
-    if (dnl_vfs_lseek(pid, (int)fd, offset, 0) < 0) return -22;
-    const int64_t w = linux_sys_write(fd, buf, count);
-    (void)dnl_vfs_lseek(pid, (int)fd, saved, 0);
-    return w;
+static int64_t linux_sys_pwrite64(uint64_t fd,uint64_t user,uint64_t count,int64_t offset){
+    if(offset<0||fd<3||fd>=32)return fd<3?-29:-22;
+    if(!count)return 0;if(count>LINUX_MAX_RW_COUNT)count=LINUX_MAX_RW_COUNT;
+    dnl_address_space_t *space=process_get_address_space(process_current_pid());
+    if(!space||user>UINT64_MAX-count||vmm_user_range_valid(space,user,count,0))return -14;
+    uint8_t buffer[128];uint64_t done=0,pid=process_current_pid();
+    while(done<count){size_t chunk=(size_t)(count-done);if(chunk>sizeof(buffer))chunk=sizeof(buffer);
+        if(copy_from_user(space,buffer,user+done,chunk))return done?(int64_t)done:-14;
+        int64_t wrote=dnl_vfs_pwrite(pid,(int)fd,buffer,chunk,(uint64_t)offset+done);
+        if(wrote<0)return done?(int64_t)done:wrote;if(!wrote)break;
+        done+=(uint64_t)wrote;if((size_t)wrote<chunk)break;
+    }
+    return (int64_t)done;
 }
 
 static int64_t linux_sys_futex(uint64_t uaddr, int32_t op, uint32_t val) {
