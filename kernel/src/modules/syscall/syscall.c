@@ -650,43 +650,54 @@ static int64_t linux_sys_ioctl(uint64_t fd, uint64_t req, uint64_t arg) {
          * are handled by the individual ioctl implementation, not here. */
         uint32_t direction = (uint32_t)((req >> 30) & 3u);
         uint32_t size = (uint32_t)((req >> 16) & 0x3fffu);
-        uint8_t payload[512];
-        uint8_t oob_data[4096];
-        uint8_t mtd_data[4096];
-        uint8_t mtd_oob[4096];
-        if (size > sizeof(payload)) return -22;
+        typedef struct {
+            uint8_t payload[512];
+            uint8_t oob_data[4096];
+            uint8_t mtd_data[4096];
+            uint8_t mtd_oob[4096];
+        } linux_ioctl_workspace_t;
+        linux_ioctl_workspace_t *workspace =
+            (linux_ioctl_workspace_t *)kmalloc(sizeof(*workspace));
+        if (!workspace) return -12; /* -ENOMEM */
+        uint8_t *payload = workspace->payload;
+        uint8_t *oob_data = workspace->oob_data;
+        uint8_t *mtd_data = workspace->mtd_data;
+        uint8_t *mtd_oob = workspace->mtd_oob;
+#define IOCTL_RETURN(value) do { int64_t ioctl_result_ = (value); \
+            (void)kfree(workspace); IOCTL_RETURN(ioctl_result_); } while (0)
+        if (size > sizeof(payload)) IOCTL_RETURN(-22);
         if (((req >> 8) & 0xffu) == (uint64_t)'M') {
             uint32_t nr=(uint32_t)(req & 0xffu);
             if ((nr==24u&&size==48u)||(nr==26u&&size==64u)) {
-                if(!arg||copy_from_user(s,payload,arg,size)!=0)return -14;
+                if(!arg||copy_from_user(s,payload,arg,size)!=0)IOCTL_RETURN(-14);
                 uint64_t data_len=*(uint64_t*)(void*)(payload+8);
                 uint64_t oob_len=*(uint64_t*)(void*)(payload+16);
                 uint64_t data_user=*(uint64_t*)(void*)(payload+24);
                 uint64_t oob_user=*(uint64_t*)(void*)(payload+32);
                 if(data_len>4096u||oob_len>4096u||
                    (data_len&&!data_user)||(oob_len&&!oob_user)||
-                   (!data_user&&!oob_user))return -22;
+                   (!data_user&&!oob_user))IOCTL_RETURN(-22);
                 if(nr==24u){
-                    if(data_len&&copy_from_user(s,mtd_data,data_user,(size_t)data_len)!=0)return -14;
-                    if(oob_len&&copy_from_user(s,mtd_oob,oob_user,(size_t)oob_len)!=0)return -14;
+                    if(data_len&&copy_from_user(s,mtd_data,data_user,(size_t)data_len)!=0)IOCTL_RETURN(-14);
+                    if(oob_len&&copy_from_user(s,mtd_oob,oob_user,(size_t)oob_len)!=0)IOCTL_RETURN(-14);
                 }
                 if(data_user)*(uint64_t*)(void*)(payload+24)=(uint64_t)(uintptr_t)mtd_data;
                 if(oob_user)*(uint64_t*)(void*)(payload+32)=(uint64_t)(uintptr_t)mtd_oob;
                 int64_t result=dnl_vfs_ioctl(process_current_pid(),(int)fd,(uint32_t)req,payload);
-                if(result<0)return result;
+                if(result<0)IOCTL_RETURN(result);
                 if(nr==26u){
-                    if(data_len&&copy_to_user(s,data_user,mtd_data,(size_t)data_len)!=0)return -14;
-                    if(oob_len&&copy_to_user(s,oob_user,mtd_oob,(size_t)oob_len)!=0)return -14;
+                    if(data_len&&copy_to_user(s,data_user,mtd_data,(size_t)data_len)!=0)IOCTL_RETURN(-14);
+                    if(oob_len&&copy_to_user(s,oob_user,mtd_oob,(size_t)oob_len)!=0)IOCTL_RETURN(-14);
                 }
                 *(uint64_t*)(void*)(payload+24)=data_user;
                 *(uint64_t*)(void*)(payload+32)=oob_user;
-                if(copy_to_user(s,arg,payload,size)!=0)return -14;
-                return result;
+                if(copy_to_user(s,arg,payload,size)!=0)IOCTL_RETURN(-14);
+                IOCTL_RETURN(result);
             }
             if ((nr==3u&&size==8u+sizeof(uintptr_t))||
                 (nr==4u&&size==8u+sizeof(uintptr_t))||
                 (nr==21u&&size==24u)||(nr==22u&&size==24u)) {
-                if (!arg || copy_from_user(s,payload,arg,size)!=0) return -14;
+                if (!arg || copy_from_user(s,payload,arg,size)!=0) IOCTL_RETURN(-14);
                 uint32_t length, nested_read=(nr==4u||nr==22u);
                 uint64_t nested;
                 if (nr==3u||nr==4u) {
@@ -698,42 +709,42 @@ static int64_t linux_sys_ioctl(uint64_t fd, uint64_t req, uint64_t arg) {
                     nested=*(uint64_t*)(void*)(payload+16);
                     *(uint64_t*)(void*)(payload+16)=(uint64_t)(uintptr_t)oob_data;
                 }
-                if (!nested || !length || length>sizeof(oob_data)) return -22;
+                if (!nested || !length || length>sizeof(oob_data)) IOCTL_RETURN(-22);
                 if (!nested_read && copy_from_user(s,oob_data,nested,length)!=0)
-                    return -14;
+                    IOCTL_RETURN(-14);
                 int64_t result=dnl_vfs_ioctl(process_current_pid(),(int)fd,
                                              (uint32_t)req,payload);
-                if (result<0) return result;
+                if (result<0) IOCTL_RETURN(result);
                 if (nested_read && copy_to_user(s,nested,oob_data,length)!=0)
-                    return -14;
+                    IOCTL_RETURN(-14);
                 /* Restore the userspace pointer in the returned ABI struct;
                  * never disclose the temporary kernel-stack address. */
                 if (nr==3u||nr==4u)
                     *(uintptr_t*)(void*)(payload+8)=(uintptr_t)nested;
                 else
                     *(uint64_t*)(void*)(payload+16)=nested;
-                if (copy_to_user(s,arg,payload,size)!=0) return -14;
-                return result;
+                if (copy_to_user(s,arg,payload,size)!=0) IOCTL_RETURN(-14);
+                IOCTL_RETURN(result);
             }
         }
         if (size && (direction & 1u)) {
             if (!arg || copy_from_user(s, payload, arg, size) != 0)
-                return -14;
+                IOCTL_RETURN(-14);
         } else if (size) {
             for (uint32_t i=0;i<size;i++) payload[i]=0;
         }
         int64_t result = dnl_vfs_ioctl(process_current_pid(), (int)fd,
                                        (uint32_t)req, size ? payload : (void *)(uintptr_t)arg);
-        if (result < 0) return result;
+        if (result < 0) IOCTL_RETURN(result);
         if (size && (direction & 2u) &&
             copy_to_user(s, arg, payload, size) != 0)
-            return -14;
-        return result;
+            IOCTL_RETURN(-14);
+        IOCTL_RETURN(result);
     }
-    if (fd > 2u) return -9;
+    if (fd > 2u) IOCTL_RETURN(-9);
     if (req == LINUX_TIOCGWINSZ) {
         linux_winsize_t ws = { 25u, 80u, 0u, 0u };
-        return copy_to_user(s, arg, &ws, sizeof(ws)) == 0 ? 0 : -14;
+        IOCTL_RETURN(copy_to_user(s, arg, &ws, sizeof(ws)) == 0 ? 0 : -14);
     }
     if (req == LINUX_TCGETS) {
         linux_termios_t tio;
@@ -746,18 +757,20 @@ static int64_t linux_sys_ioctl(uint64_t fd, uint64_t req, uint64_t arg) {
         tio.c_cc[0] = 3u;  /* VINTR */
         tio.c_cc[2] = 127u;/* VERASE */
         tio.c_cc[4] = 4u;  /* VEOF */
-        return copy_to_user(s, arg, &tio, sizeof(tio)) == 0 ? 0 : -14;
+        IOCTL_RETURN(copy_to_user(s, arg, &tio, sizeof(tio)) == 0 ? 0 : -14);
     }
     if (req == 0x540fu) { /* TIOCGPGRP */
         int32_t pgid = (int32_t)process_current_pid();
-        return copy_to_user(s, arg, &pgid, sizeof(pgid)) == 0 ? 0 : -14;
+        IOCTL_RETURN(copy_to_user(s, arg, &pgid, sizeof(pgid)) == 0 ? 0 : -14);
     }
     if (req == 0x5410u) { /* TIOCSPGRP */
-        return 0;
+        IOCTL_RETURN(0);
     }
-    return -25; /* -ENOTTY */
+    IOCTL_RETURN(-25); /* -ENOTTY */
 }
 
+
+#undef IOCTL_RETURN
 static int64_t linux_sys_getcwd(uint64_t user_buf, uint64_t size) {
     dnl_address_space_t *s = process_get_address_space(process_current_pid());
     static const char root[2] = "/";
