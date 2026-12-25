@@ -29,7 +29,7 @@ fi
 
 # musl-tools on Debian/Ubuntu does not expose Linux UAPI headers in its include path.
 # Symlink only linux/, asm-generic/, and asm/ (never glibc headers) and pass via -idirafter.
-UAPI_DIR="${ROOT}/build/musl-uapi"
+UAPI_DIR="${ROOT}/build/coreutils-uapi"
 rm -rf "${UAPI_DIR}"
 mkdir -p "${UAPI_DIR}"
 for d in /usr/include/linux /usr/include/asm-generic; do
@@ -61,6 +61,7 @@ cat > "${COMPAT_DIR}/musl-coreutils.h" <<'EOF'
 #define OPENDNX_COREUTILS_MUSL_COMPAT_H
 #include <wchar.h>
 #include <uchar.h>
+#include <wctype.h>
 /* C23 c32tolower equivalent using musl's locale-aware wide-char primitive. */
 #ifndef OPENDNX_HAVE_C32TOLOWER
 #define c32tolower(c) ((char32_t) towlower((wint_t) (c)))
