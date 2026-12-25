@@ -2074,7 +2074,7 @@ static void userspace_start_init(const dnl_boot_info_t *info) {
         const size_t bb_size = (size_t)(bb->end - bb->start);
         if (elf64_load_process(parent, (const uint8_t *)(uintptr_t)bb->start,
                 bb_size, DNL_TASK_PRIORITY_NORMAL, &pid) == 0) {
-            serial_write("[init] started Multiboot2 busybox hush module as PID ");
+            serial_write("[init] started Multiboot2 BusyBox ash module as PID ");
             serial_u64(pid);
             serial_write("\n");
             return;
