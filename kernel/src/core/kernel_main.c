@@ -2061,7 +2061,7 @@ static int try_start_vfs_elf(uint64_t parent, const char *path) {
 static void userspace_start_init(const dnl_boot_info_t *info) {
     const uint64_t parent = DNL_PROCESS_KERNEL_PID;
     static const char *const candidates[] = {
-        "/sbin/init", "/bin/hush", "/bin/sh", "/bin/busybox"
+        "/sbin/init", "/bin/ash", "/bin/sh", "/bin/busybox"
     };
     for (size_t i = 0; i < sizeof(candidates) / sizeof(candidates[0]); ++i) {
         if (try_start_vfs_elf(parent, candidates[i]) == 0)
