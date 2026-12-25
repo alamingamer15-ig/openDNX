@@ -108,18 +108,18 @@ if len(ordered) > MAX_ENTRIES:
     raise SystemExit(f"Alpine initramfs has {len(ordered)} entries; VFS archive limit is {MAX_ENTRIES}")
 
 def pad4(data):
-    return data + b"\\0" * ((-len(data)) & 3)
+    return data + b"\0" * ((-len(data)) & 3)
 
 chunks = []
 ino = 1
 for name, (mode, data) in ordered:
-    encoded = name.encode() + b"\\0"
+    encoded = name.encode() + b"\0"
     nlink = 2 if stat.S_ISDIR(mode) else 1
     fields = (ino, mode, 0, 0, nlink, 0, len(data), 0, 0, 0, 0, len(encoded), 0)
     header = b"070701" + b"".join(f"{v:08x}".encode() for v in fields)
     chunks.append(pad4(header + encoded) + pad4(data))
     ino += 1
-trailer = b"TRAILER!!!\\0"
+trailer = b"TRAILER!!!\0"
 header = b"070701" + b"".join(f"{v:08x}".encode() for v in
     (ino, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, len(trailer), 0))
 chunks.append(pad4(header + trailer))
