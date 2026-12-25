@@ -11,6 +11,7 @@
 #include "mm/heap.h"
 #include "modules/kmod.h"
 #include "drivers/serial/uart16550.h"
+#include "sync/wait_queue.h"
 
 #define LINUX_MAX_RW_COUNT 0x7ffff000ull
 #define LINUX_EXEC_IMAGE_MAX (16u * 1024u * 1024u)
@@ -882,17 +883,93 @@ static int64_t linux_sys_pwrite64(uint64_t fd,uint64_t user,uint64_t count,int64
     return (int64_t)done;
 }
 
-static int64_t linux_sys_futex(uint64_t uaddr, int32_t op, uint32_t val) {
-    (void)uaddr;
-    const int32_t cmd = op & 0x7f;
-    if (cmd == 1) /* FUTEX_WAKE */
-        return 0;
-    if (cmd == 0) { /* FUTEX_WAIT */
-        (void)val;
-        scheduler_yield();
-        return -11; /* -EAGAIN */
+#define DNL_FUTEX_TABLE_SIZE 64u
+typedef struct {
+    uint64_t address_space;
+    uint64_t address;
+    uint8_t used;
+    dnl_wait_queue_t waiters;
+} dnl_futex_entry_t;
+static dnl_futex_entry_t futex_table[DNL_FUTEX_TABLE_SIZE];
+static volatile uint32_t futex_table_lock;
+
+static uint64_t futex_lock(void) {
+    uint64_t flags;
+    __asm__ volatile("pushfq; popq %0" : "=r"(flags) : : "memory");
+    for (;;) {
+        while (__atomic_load_n(&futex_table_lock, __ATOMIC_ACQUIRE))
+            __asm__ volatile("pause");
+        __asm__ volatile("cli" ::: "memory");
+        uint32_t expected = 0;
+        if (__atomic_compare_exchange_n(&futex_table_lock, &expected, 1u, 0,
+                __ATOMIC_ACQUIRE, __ATOMIC_RELAXED))
+            return flags;
+        if (flags & (1ull << 9))
+            __asm__ volatile("sti" ::: "memory");
     }
-    return -38; /* -ENOSYS */
+}
+static void futex_unlock(uint64_t flags) {
+    __atomic_store_n(&futex_table_lock, 0u, __ATOMIC_RELEASE);
+    if (flags & (1ull << 9))
+        __asm__ volatile("sti" ::: "memory");
+}
+static dnl_futex_entry_t *futex_find_locked(uint64_t space,uint64_t address,
+                                             int create) {
+    dnl_futex_entry_t *reusable=0;
+    for (uint32_t i=0;i<DNL_FUTEX_TABLE_SIZE;i++) {
+        dnl_futex_entry_t *entry=&futex_table[i];
+        if (entry->used && entry->address_space==space &&
+            entry->address==address)
+            return entry;
+        if (!entry->used || entry->waiters.count==0u) {
+            if (!reusable) reusable=entry;
+        }
+    }
+    if (!create || !reusable) return 0;
+    reusable->address_space=space;
+    reusable->address=address;
+    reusable->used=1u;
+    wait_queue_init(&reusable->waiters);
+    return reusable;
+}
+
+static int64_t linux_sys_futex(uint64_t uaddr,int32_t op,uint32_t val) {
+    const int32_t cmd=op&0x7f;
+    const uint64_t pid=process_current_pid();
+    dnl_address_space_t *space=process_get_address_space(pid);
+    if(!space||!uaddr||(uaddr&3u)||
+       vmm_user_range_valid(space,uaddr,sizeof(uint32_t),0))
+        return -14;
+    if(cmd==0) {
+        uint32_t current=0;
+        if(copy_from_user(space,&current,uaddr,sizeof(current))!=0)return -14;
+        if(current!=val)return -11;
+        const uint64_t flags=futex_lock();
+        dnl_futex_entry_t *entry=futex_find_locked(
+            space->root_physical,uaddr,1);
+        if(!entry){futex_unlock(flags);return -12;}
+        if(copy_from_user(space,&current,uaddr,sizeof(current))!=0){
+            futex_unlock(flags);return -14;
+        }
+        if(current!=val){futex_unlock(flags);return -11;}
+        if(wait_queue_prepare_sleep(&entry->waiters)!=0){
+            futex_unlock(flags);return -11;
+        }
+        futex_unlock(flags);
+        scheduler_yield();
+        return 0;
+    }
+    if(cmd==1) {
+        const uint64_t flags=futex_lock();
+        dnl_futex_entry_t *entry=futex_find_locked(
+            space->root_physical,uaddr,0);
+        uint32_t woken=0;
+        while(entry&&woken<val&&wait_queue_wake_one(&entry->waiters)==0)
+            ++woken;
+        futex_unlock(flags);
+        return (int64_t)woken;
+    }
+    return -38;
 }
 
 int64_t dnl_x86_64_syscall_dispatch(
