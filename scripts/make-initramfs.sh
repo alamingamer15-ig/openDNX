@@ -51,7 +51,7 @@ add_file("sbin/init", "build/init.elf", 0o100755)
 add_file("bin/hello_elf", "build/hello_elf.elf", 0o100755)
 
 if add_file("bin/busybox", "build/busybox", 0o100755):
-    add_file("bin/hush", "build/busybox", 0o100755)
+    add_file("bin/ash", "build/busybox", 0o100755)
     add_file("bin/sh", "build/busybox", 0o100755)
 
 if os.path.isdir("build/modules"):
