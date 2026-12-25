@@ -140,20 +140,29 @@ int dnl_initramfs_unpack_cpio(uint64_t pid, const void *archive, size_t size) {
             fd = dnl_vfs_open(pid, path,
                               DNL_VFS_O_CREAT | DNL_VFS_O_WRONLY | DNL_VFS_O_TRUNC,
                               perm ? perm : 0644u);
-            if (fd < 0)
+            if (fd < 0) {
+                if (fd == -28) { pos = next_pos; continue; }
                 return (int)fd;
+            }
             while (written < filesize) {
                 int64_t w = dnl_vfs_write(pid, (int)fd, fdata + written,
                                           (size_t)filesize - written);
                 if (w <= 0) {
                     (void)dnl_vfs_close(pid, (int)fd);
-                    return w < 0 ? (int)w : -28; /* -ENOSPC */
+                    if (w == -28) {
+                        (void)dnl_vfs_unlink(pid, path);
+                        written = 0;
+                        break;
+                    }
+                    return w < 0 ? (int)w : -28;
                 }
                 written += (size_t)w;
             }
-            (void)dnl_vfs_chmod(pid, path, perm ? perm : 0644u);
+            if (written == filesize) {
+                (void)dnl_vfs_chmod(pid, path, perm ? perm : 0644u);
+                unpacked++;
+            }
             (void)dnl_vfs_close(pid, (int)fd);
-            unpacked++;
         }
 
         pos = next_pos;
