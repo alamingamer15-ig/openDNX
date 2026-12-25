@@ -664,8 +664,8 @@ static int64_t linux_sys_ioctl(uint64_t fd, uint64_t req, uint64_t arg) {
         uint8_t *mtd_data = workspace->mtd_data;
         uint8_t *mtd_oob = workspace->mtd_oob;
 #define IOCTL_RETURN(value) do { int64_t ioctl_result_ = (value); \
-            (void)kfree(workspace); IOCTL_RETURN(ioctl_result_); } while (0)
-        if (size > sizeof(payload)) IOCTL_RETURN(-22);
+            (void)kfree(workspace); return ioctl_result_; } while (0)
+        if (size > sizeof(workspace->payload)) IOCTL_RETURN(-22);
         if (((req >> 8) & 0xffu) == (uint64_t)'M') {
             uint32_t nr=(uint32_t)(req & 0xffu);
             if ((nr==24u&&size==48u)||(nr==26u&&size==64u)) {
@@ -709,7 +709,7 @@ static int64_t linux_sys_ioctl(uint64_t fd, uint64_t req, uint64_t arg) {
                     nested=*(uint64_t*)(void*)(payload+16);
                     *(uint64_t*)(void*)(payload+16)=(uint64_t)(uintptr_t)oob_data;
                 }
-                if (!nested || !length || length>sizeof(oob_data)) IOCTL_RETURN(-22);
+                if (!nested || !length || length>sizeof(workspace->oob_data)) IOCTL_RETURN(-22);
                 if (!nested_read && copy_from_user(s,oob_data,nested,length)!=0)
                     IOCTL_RETURN(-14);
                 int64_t result=dnl_vfs_ioctl(process_current_pid(),(int)fd,
@@ -740,11 +740,12 @@ static int64_t linux_sys_ioctl(uint64_t fd, uint64_t req, uint64_t arg) {
             copy_to_user(s, arg, payload, size) != 0)
             IOCTL_RETURN(-14);
         IOCTL_RETURN(result);
+#undef IOCTL_RETURN
     }
-    if (fd > 2u) IOCTL_RETURN(-9);
+    if (fd > 2u) return -9;
     if (req == LINUX_TIOCGWINSZ) {
         linux_winsize_t ws = { 25u, 80u, 0u, 0u };
-        IOCTL_RETURN(copy_to_user(s, arg, &ws, sizeof(ws)) == 0 ? 0 : -14);
+        return copy_to_user(s, arg, &ws, sizeof(ws)) == 0 ? 0 : -14;
     }
     if (req == LINUX_TCGETS) {
         linux_termios_t tio;
@@ -757,16 +758,16 @@ static int64_t linux_sys_ioctl(uint64_t fd, uint64_t req, uint64_t arg) {
         tio.c_cc[0] = 3u;  /* VINTR */
         tio.c_cc[2] = 127u;/* VERASE */
         tio.c_cc[4] = 4u;  /* VEOF */
-        IOCTL_RETURN(copy_to_user(s, arg, &tio, sizeof(tio)) == 0 ? 0 : -14);
+        return copy_to_user(s, arg, &tio, sizeof(tio)) == 0 ? 0 : -14;
     }
     if (req == 0x540fu) { /* TIOCGPGRP */
         int32_t pgid = (int32_t)process_current_pid();
-        IOCTL_RETURN(copy_to_user(s, arg, &pgid, sizeof(pgid)) == 0 ? 0 : -14);
+        return copy_to_user(s, arg, &pgid, sizeof(pgid)) == 0 ? 0 : -14;
     }
     if (req == 0x5410u) { /* TIOCSPGRP */
-        IOCTL_RETURN(0);
+        return 0;
     }
-    IOCTL_RETURN(-25); /* -ENOTTY */
+    return -25; /* -ENOTTY */
 }
 
 
