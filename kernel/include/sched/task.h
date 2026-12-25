@@ -28,6 +28,7 @@ typedef struct {
     uint64_t stack_physical;
     uint64_t privilege_stack_top;
     uint64_t saved_stack_pointer;
+    uint64_t fs_base;
     dnl_address_space_t *address_space;
     uint64_t wake_deadline;
     dnl_task_entry_t entry;
