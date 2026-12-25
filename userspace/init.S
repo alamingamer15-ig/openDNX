@@ -3,7 +3,7 @@
 .global _start
 .type _start, @function
 _start:
-    /* execve("/bin/hush", {"hush", "-i", NULL}, {"PATH=/bin", "PS1=openDNX# ", NULL}) */
+    /* execve("/bin/ash", {"ash", "-i", NULL}, {"PATH=/bin", "PS1=openDNX# ", NULL}) */
     subq $64, %rsp
     leaq arg0(%rip), %rax
     movq %rax, 0(%rsp)
@@ -16,7 +16,7 @@ _start:
     movq %rax, 32(%rsp)
     movq $0, 40(%rsp)
 
-    leaq hush_path(%rip), %rdi
+    leaq ash_path(%rip), %rdi
     movq %rsp, %rsi
     leaq 24(%rsp), %rdx
     movl $59, %eax
@@ -37,10 +37,10 @@ _start:
 .size _start, .-_start
 
 .section .rodata
-hush_path:
-    .asciz "/bin/hush"
+ash_path:
+    .asciz "/bin/ash"
 arg0:
-    .asciz "hush"
+    .asciz "ash"
 arg_i:
     .asciz "-i"
 env_path:
@@ -48,6 +48,6 @@ env_path:
 env_prompt:
     .asciz "PS1=openDNX# "
 exec_error:
-    .ascii "openDNX init: execve(/bin/hush) failed\n"
+    .ascii "openDNX init: execve(/bin/ash) failed\n"
 exec_error_end:
 .section .note.GNU-stack,"",@progbits
