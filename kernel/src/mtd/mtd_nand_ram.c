@@ -23,7 +23,7 @@ static int nand_read(dnl_mtd_device_t *m,uint64_t from,size_t len,size_t *done,v
     *done=len;unlock_nand();return 0;
 }
 static int nand_write(dnl_mtd_device_t *m,uint64_t to,size_t len,size_t *done,const void *buf){
-    (void)m;if(!done||(!buf&&len)||!nand_range(to,len))return -22;
+    (void)m;if(!done)return -22;*done=0;if((!buf&&len)||!nand_range(to,len))return -22;
     if(to%NAND_PAGE_SIZE||len%NAND_PAGE_SIZE)return -22;
     lock_nand();
     for(size_t i=0;i<len;i++){
@@ -45,7 +45,7 @@ static int nand_erase(dnl_mtd_device_t *m,uint64_t a,uint64_t len){
     unlock_nand();return 0;
 }
 static int nand_is_bad(dnl_mtd_device_t *m,uint64_t a){
-    (void)m;if(a>=NAND_SIZE)return -22;return nand_bad[a/NAND_ERASE_SIZE]?1:0;
+    (void)m;if(a>=NAND_SIZE)return -22;lock_nand();int bad=nand_bad[a/NAND_ERASE_SIZE]?1:0;unlock_nand();return bad;
 }
 static int nand_mark_bad(dnl_mtd_device_t *m,uint64_t a){
     (void)m;if(a>=NAND_SIZE)return -22;lock_nand();
@@ -61,7 +61,7 @@ static int nand_read_oob(dnl_mtd_device_t *m,uint64_t from,uint32_t offset,size_
     *done=len;unlock_nand();return 0;
 }
 static int nand_write_oob(dnl_mtd_device_t *m,uint64_t to,uint32_t offset,size_t len,size_t *done,const void *buf){
-    (void)m;if(!done||(!buf&&len)||to>=NAND_SIZE||to%NAND_PAGE_SIZE||
+    (void)m;if(!done)return -22;*done=0;if((!buf&&len)||to>=NAND_SIZE||to%NAND_PAGE_SIZE||
        offset>NAND_OOB_SIZE||len>NAND_OOB_SIZE-offset)return -22;
     uint32_t block=(uint32_t)(to/NAND_ERASE_SIZE);uint64_t base=(to/NAND_PAGE_SIZE)*NAND_OOB_SIZE+offset;
     lock_nand();
