@@ -128,7 +128,7 @@ $(DISK_IMAGE): $(BUSYBOX) $(COREUTILS) $(INIT_ELF) $(HELLO_ELF) $(MODULES)
 	debugfs -w -R "write $(BUSYBOX) /bin/busybox" $@ >/dev/null 2>&1
 	debugfs -w -R "write $(COREUTILS) /bin/coreutils" $@ >/dev/null 2>&1
 	@for cu in ls cat cp mv rm mkdir rmdir pwd echo uname touch stat chmod head tail wc env true false id whoami sleep test; do debugfs -w -R "symlink /bin/$$cu coreutils" $@ >/dev/null 2>&1 || true; done
-	debugfs -w -R "symlink /bin/hush busybox" $@ >/dev/null 2>&1
+	debugfs -w -R "symlink /bin/ash busybox" $@ >/dev/null 2>&1
 	debugfs -w -R "symlink /bin/sh busybox" $@ >/dev/null 2>&1
 	debugfs -w -R "write $(INIT_ELF) /sbin/init" $@ >/dev/null 2>&1
 	debugfs -w -R "write $(HELLO_ELF) /bin/hello_elf" $@ >/dev/null 2>&1
