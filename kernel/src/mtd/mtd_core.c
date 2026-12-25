@@ -89,7 +89,13 @@ static int64_t alias_write(dnl_device_t *device,uint64_t off,const void *buf,uin
 }
 static int alias_control(dnl_device_t *device,uint32_t cmd,void *arg){
     mtd_alias_t*a=device?(mtd_alias_t*)device->driver_data:0;
-    return a&&a->target?dnl_mtd_ioctl(a->target,cmd,arg):-19;
+    if(!a||!a->target)return -19;
+    if(a->readonly&&((cmd>>8)&0xffu)=='M'){
+        uint32_t nr=cmd&0xffu;
+        if(nr==2u||nr==3u||nr==5u||nr==6u||nr==12u||nr==20u||
+           nr==21u||nr==24u||nr==25u)return -30;
+    }
+    return dnl_mtd_ioctl(a->target,cmd,arg);
 }
 static uint64_t alias_size(dnl_device_t *device){
     mtd_alias_t*a=device?(mtd_alias_t*)device->driver_data:0;
@@ -303,8 +309,9 @@ int dnl_mtd_del_partition(const char *name) {
             if(!a[j]&&!name[j]){slot=&mtd_partitions[i];break;}
         }
     unlock_mtd();if(!slot)return -2;
+    /* A registered partition owns one base reference plus two alias refs. */
+    if(slot->mtd.device.object.references>3u)return -16;
     int result=slot->mtd.registered?dnl_mtd_unregister(&slot->mtd):0;if(result)return result;
-    if(slot->mtd.device.object.references>1u)return -16;
     lock_mtd();if(slot->parent&&slot->parent->child_count)slot->parent->child_count--;
     slot->used=0;slot->parent=0;slot->offset=0;unlock_mtd();return 0;
 }
