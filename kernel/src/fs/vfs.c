@@ -644,6 +644,48 @@ int dnl_vfs_self_test(void){
  if(dnl_vfs_mkdir(1,"/tmp/d",0755u)!=0)return -22;
  if(dnl_vfs_rmdir(1,"/tmp/d")!=0)return -23;
  if(dnl_vfs_unlink(1,"/tmp/vfs-test")!=0)return -24;
+
+ /* Exercise heap-backed RAM files beyond the former 16 KiB fixed limit. */
+ uint8_t *large=(uint8_t*)kmalloc(32768u);
+ if(!large)return -25;
+ for(size_t i=0;i<32768u;i++)large[i]=(uint8_t)(i*37u);
+ int64_t large_fd=dnl_vfs_open(1,"/tmp/vfs-large",DNL_VFS_O_CREAT|DNL_VFS_O_TRUNC|DNL_VFS_O_RDWR,0600u);
+ if(large_fd<3){(void)kfree(large);return -26;}
+ if(dnl_vfs_write(1,(int)large_fd,large,32768u)!=32768){(void)kfree(large);return -27;}
+ uint8_t probe=0x5au,probe_out=0;
+ if(dnl_vfs_pwrite(1,(int)large_fd,&probe,1u,128u)!=1||
+    dnl_vfs_pread(1,(int)large_fd,&probe_out,1u,128u)!=1||probe_out!=probe){
+  (void)kfree(large);return -28;
+ }
+ if(dnl_vfs_lseek(1,(int)large_fd,0,0)!=0||
+    dnl_vfs_read(1,(int)large_fd,large,32768u)!=32768){
+  (void)kfree(large);return -29;
+ }
+ for(size_t i=0;i<32768u;i++)if(large[i]!=(i==128u?probe:(uint8_t)(i*37u))){
+  (void)kfree(large);return -30;
+ }
+ if(dnl_vfs_close(1,(int)large_fd)||dnl_vfs_unlink(1,"/tmp/vfs-large")){
+  (void)kfree(large);return -31;
+ }
+ (void)kfree(large);
+
+ /* Verify cwd persistence and relative open/stat resolution. */
+ if(dnl_vfs_mkdir(1,"/tmp/cwd-test",0755u)!=0||
+    dnl_vfs_chdir(1,"/tmp/cwd-test")!=0)return -32;
+ char cwd[256];static const char expected_cwd[]="/tmp/cwd-test";
+ int cwd_len=dnl_vfs_getcwd(1,cwd,sizeof(cwd));
+ if(cwd_len!=(int)sizeof(expected_cwd))return -33;
+ for(size_t i=0;i<sizeof(expected_cwd);i++)if(cwd[i]!=expected_cwd[i])return -34;
+ int64_t relative=dnl_vfs_open(1,"relative.txt",DNL_VFS_O_CREAT|DNL_VFS_O_RDWR,0600u);
+ if(relative<3||dnl_vfs_write(1,(int)relative,payload,sizeof(payload))!=(int64_t)sizeof(payload)||
+    dnl_vfs_close(1,(int)relative)!=0||dnl_vfs_stat(1,"relative.txt",&st)!=0)return -35;
+ if(dnl_vfs_chdir(1,"..")!=0)return -36;
+ static const char expected_parent[]="/tmp";
+ cwd_len=dnl_vfs_getcwd(1,cwd,sizeof(cwd));
+ if(cwd_len!=(int)sizeof(expected_parent))return -37;
+ for(size_t i=0;i<sizeof(expected_parent);i++)if(cwd[i]!=expected_parent[i])return -38;
+ if(dnl_vfs_chdir(1,"/")!=0||dnl_vfs_unlink(1,"/tmp/cwd-test/relative.txt")!=0||
+    dnl_vfs_rmdir(1,"/tmp/cwd-test")!=0)return -39;
  return 0;
 }
 static int dup_to_slot(proc_fds_t *p,int oldfd,int start_fd,int cloexec){
