@@ -16,6 +16,8 @@
 #define LINUX_MAX_RW_COUNT 0x7ffff000ull
 #define LINUX_EXEC_IMAGE_MAX (16u * 1024u * 1024u)
 
+static int32_t console_foreground_pgid;
+
 static void console_write(const char *data, size_t length) {
     for (size_t i = 0; i < length; ++i) {
         if (data[i] == '\n')
@@ -762,10 +764,20 @@ static int64_t linux_sys_ioctl(uint64_t fd, uint64_t req, uint64_t arg) {
         return copy_to_user(s, arg, &tio, sizeof(tio)) == 0 ? 0 : -14;
     }
     if (req == 0x540fu) { /* TIOCGPGRP */
-        int32_t pgid = (int32_t)process_current_pid();
+        int32_t pgid = __atomic_load_n(&console_foreground_pgid, __ATOMIC_ACQUIRE);
+        if (!pgid) {
+            int32_t current = (int32_t)process_current_pid();
+            (void)__atomic_compare_exchange_n(&console_foreground_pgid, &pgid,
+                current, 0, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE);
+            pgid = __atomic_load_n(&console_foreground_pgid, __ATOMIC_ACQUIRE);
+        }
         return copy_to_user(s, arg, &pgid, sizeof(pgid)) == 0 ? 0 : -14;
     }
     if (req == 0x5410u) { /* TIOCSPGRP */
+        int32_t pgid;
+        if (copy_from_user(s, &pgid, arg, sizeof(pgid)) != 0) return -14;
+        if (pgid <= 0) return -22;
+        __atomic_store_n(&console_foreground_pgid, pgid, __ATOMIC_RELEASE);
         return 0;
     }
     return -25; /* -ENOTTY */
