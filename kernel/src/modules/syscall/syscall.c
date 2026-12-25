@@ -547,7 +547,7 @@ static int64_t linux_sys_wait4(int64_t selector,uint64_t user_status,
 }
 
 
-/* --- BusyBox hush / static musl ELF64 compatibility syscalls --- */
+/* --- BusyBox ash / static musl ELF64 compatibility syscalls --- */
 #define LINUX_ARCH_SET_FS 0x1002u
 #define LINUX_ARCH_GET_FS 0x1003u
 #define IA32_FS_BASE_MSR  0xC0000100u
