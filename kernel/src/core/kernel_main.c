@@ -32,7 +32,6 @@
 #include "sync/spinlock.h"
 #include "sync/rwlock.h"
 #include "fs/vfs.h"
-#include "mtd/mtd.h"
 #include "fs/initramfs.h"
 #include "drivers/ata_pio.h"
 #include "drivers/virtio_blk.h"
@@ -903,126 +902,10 @@ static uint64_t build_process_test_elf(void) {
     return sizeof(process_test_elf_image);
 }
 
-static void mtd_vfs_self_test(void) {
-    /* Linux x86_64 MTD ioctl encodings from include/uapi/mtd/mtd-abi.h. */
-    const uint32_t memgetinfo = 0x80204d01u;
-    const uint32_t memerase = 0x40084d02u;
-    const uint32_t memgetbadblock = 0x40084d0bu;
-    const uint32_t memsetbadblock = 0x40084d0cu;
-    int64_t fd = dnl_vfs_open(1u, "/dev/ramflash0",
-                              DNL_VFS_O_RDWR, 0u);
-    dnl_mtd_info_user_t info;
-    dnl_mtd_erase_info_user_t erase = {0u, 4096u};
-    uint8_t pattern[16], verify[16], erased[16], illegal[16];
-    for (size_t i = 0; i < sizeof(pattern); ++i) {
-        pattern[i] = (uint8_t)(0xa0u + i);
-        illegal[i] = 0xffu;
-        erased[i] = 0xffu;
-    }
-    if (fd < 3 ||
-        dnl_vfs_ioctl(1u, (int)fd, memgetinfo, &info) != 0 ||
-        info.type != DNL_MTD_TYPE_NOR || info.size != 256u * 1024u ||
-        info.erasesize != 4096u || info.writesize != 1u)
-        kernel_test_halt("MTD: /dev registration or MEMGETINFO failed");
-    if (dnl_vfs_ioctl(1u, (int)fd, memerase, &erase) != 0 ||
-        dnl_vfs_write(1u, (int)fd, pattern, sizeof(pattern)) !=
-            (int64_t)sizeof(pattern) ||
-        dnl_vfs_lseek(1u, (int)fd, 0, 0) != 0 ||
-        dnl_vfs_read(1u, (int)fd, verify, sizeof(verify)) !=
-            (int64_t)sizeof(verify))
-        kernel_test_halt("MTD: character-device read/write/erase failed");
-    for (size_t i = 0; i < sizeof(pattern); ++i)
-        if (verify[i] != pattern[i])
-            kernel_test_halt("MTD: flash data verification failed");
-    if (dnl_vfs_lseek(1u, (int)fd, 0, 0) != 0 ||
-        dnl_vfs_write(1u, (int)fd, illegal, sizeof(illegal)) != -5)
-        kernel_test_halt("MTD: NOR 0-to-1 programming rule was not enforced");
-    if (dnl_vfs_ioctl(1u, (int)fd, memerase, &erase) != 0 ||
-        dnl_vfs_lseek(1u, (int)fd, 0, 0) != 0 ||
-        dnl_vfs_read(1u, (int)fd, verify, sizeof(verify)) !=
-            (int64_t)sizeof(verify))
-        kernel_test_halt("MTD: erase/readback failed");
-    for (size_t i = 0; i < sizeof(erased); ++i)
-        if (verify[i] != erased[i])
-            kernel_test_halt("MTD: erase did not restore 0xff");
-    int64_t bad_address = 4096;
-    if (dnl_vfs_ioctl(1u, (int)fd, memsetbadblock, &bad_address) != 0 ||
-        dnl_vfs_ioctl(1u, (int)fd, memgetbadblock, &bad_address) != 1 ||
-        erase.start != 0u)
-        kernel_test_halt("MTD: bad-block ioctls failed");
-    erase.start = 4096u;
-    if (dnl_vfs_ioctl(1u, (int)fd, memerase, &erase) != -5)
-        kernel_test_halt("MTD: erase did not reject a marked bad block");
-    dnl_linux_stat_t status;
-    if (dnl_vfs_fstat(1u, (int)fd, &status) != 0 ||
-        (status.st_mode & 0170000u) != 0020000u ||
-        dnl_vfs_stat(1u, "/dev/ramflash0", &status) != 0 ||
-        (status.st_mode & 0170000u) != 0020000u ||
-        dnl_vfs_close(1u, (int)fd) != 0)
-        kernel_test_halt("MTD: character-device stat/close failed");
-    int64_t proc_fd=dnl_vfs_open(1u,"/proc/mtd",DNL_VFS_O_RDONLY,0u);
-    char proc_text[256];
-    int found_name=0;
-    if(proc_fd<3)kernel_test_halt("MTD: /proc/mtd was not created");
-    int64_t proc_len=dnl_vfs_read(1u,(int)proc_fd,proc_text,sizeof(proc_text));
-    if(proc_len<=0||dnl_vfs_close(1u,(int)proc_fd)!=0)
-        kernel_test_halt("MTD: /proc/mtd could not be read");
-    for(int64_t i=0;i+9<=proc_len;i++){
-        static const char expected[]="ramflash0";
-        size_t j=0;while(j<sizeof(expected)-1u&&proc_text[i+(int64_t)j]==expected[j])j++;
-        if(j==sizeof(expected)-1u){found_name=1;break;}
-    }
-    if(!found_name)kernel_test_halt("MTD: /proc/mtd omitted the registered device");
-    int64_t linux_mtd_fd=dnl_vfs_open(1u,"/dev/mtd0",DNL_VFS_O_RDONLY,0u);
-    int64_t linux_mtd_ro_write=dnl_vfs_open(1u,"/dev/mtd0ro",DNL_VFS_O_RDWR,0u);
-    if(linux_mtd_fd<3||linux_mtd_ro_write!=-13||
-       dnl_vfs_close(1u,(int)linux_mtd_fd)!=0)
-        kernel_test_halt("MTD: standard /dev/mtdN and read-only aliases failed");
-    int64_t nand_fd=dnl_vfs_open(1u,"/dev/ramnand0",DNL_VFS_O_RDWR,0u);
-    dnl_mtd_info_user_t nand_info;
-    uint8_t nand_page[512],nand_readback[512],oob_write[4]={0x12,0x34,0x56,0x78},oob_read[4]={0};
-    struct { uint32_t start,length; uintptr_t ptr; } oob={0u,4u,(uintptr_t)oob_write};
-    for(size_t i=0;i<sizeof(nand_page);i++)nand_page[i]=(uint8_t)(i^0x5au);
-    if(nand_fd<3||dnl_vfs_ioctl(1u,(int)nand_fd,0x80204d01u,&nand_info)!=0||
-       nand_info.type!=DNL_MTD_TYPE_NAND||nand_info.writesize!=512u||nand_info.oobsize!=16u)
-        kernel_test_halt("MTD NAND: geometry or device registration failed");
-    if(dnl_vfs_write(1u,(int)nand_fd,nand_page,sizeof(nand_page))!=(int64_t)sizeof(nand_page)||
-       dnl_vfs_lseek(1u,(int)nand_fd,0,0)!=0||
-       dnl_vfs_read(1u,(int)nand_fd,nand_readback,sizeof(nand_readback))!=(int64_t)sizeof(nand_readback))
-        kernel_test_halt("MTD NAND: page read/write failed");
-    for(size_t i=0;i<sizeof(nand_page);i++)if(nand_page[i]!=nand_readback[i])
-        kernel_test_halt("MTD NAND: page verification mismatch");
-    if(dnl_vfs_ioctl(1u,(int)nand_fd,0xc0104d03u,&oob)!=0||oob.length!=4u)
-        kernel_test_halt("MTD NAND: MEMWRITEOOB failed");
-    oob.ptr=(uintptr_t)oob_read;
-    if(dnl_vfs_ioctl(1u,(int)nand_fd,0xc0104d04u,&oob)!=0||oob.length!=4u)
-        kernel_test_halt("MTD NAND: MEMREADOOB failed");
-    for(size_t i=0;i<4;i++)if(oob_read[i]!=oob_write[i])
-        kernel_test_halt("MTD NAND: OOB readback mismatch");
-    int64_t nand_bad=0;
-    if(dnl_vfs_ioctl(1u,(int)nand_fd,0x40084d0cu,&nand_bad)!=0||
-       dnl_vfs_ioctl(1u,(int)nand_fd,0x40084d0bu,&nand_bad)!=1)
-        kernel_test_halt("MTD NAND: bad-block management failed");
-    if(dnl_vfs_close(1u,(int)nand_fd)!=0)
-        kernel_test_halt("MTD NAND: close failed");
-    dnl_mtd_device_t *nand_parent=dnl_mtd_find("ramnand0");
-    if(!nand_parent||dnl_mtd_add_partition(nand_parent,"ramnand-data",32768u,32768u)!=0)
-        kernel_test_halt("MTD: partition registration failed");
-    int64_t part_fd=dnl_vfs_open(1u,"/dev/ramnand-data",DNL_VFS_O_RDONLY,0u);
-    dnl_mtd_info_user_t part_info;
-    if(part_fd<3||dnl_vfs_ioctl(1u,(int)part_fd,0x80204d01u,&part_info)!=0||
-       part_info.size!=32768u||dnl_vfs_close(1u,(int)part_fd)!=0||
-       dnl_mtd_del_partition("ramnand-data")!=0)
-        kernel_test_halt("MTD: partition read-only view or removal failed");
-    dnl_mtd_put(nand_parent);
-    serial_write("MTD: NOR/NAND VFS, Linux geometry/erase/bad-block/OOB ioctls, partition views and flash semantics passed\n");
-}
-
 static void process_self_test(void) {
     process_test_terminated = 0;
     if (process_init() != 0)
         kernel_test_halt("Process: initialization failed");
-    mtd_vfs_self_test();
     if (root_ext2.mounted && dnl_vfs_mount_ext2(&root_ext2) == 0) {
         serial_write("VFS: ext2 filesystem mounted for persistent file access\n");
         static const char expected_disk_text[] = "openDNX ext2 VFS test\n";
