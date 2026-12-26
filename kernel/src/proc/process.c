@@ -11,7 +11,6 @@
 #include "proc/thread.h"
 #include "cpu/local.h"
 #include "fs/vfs.h"
-#include "mtd/mtd.h"
 
 #define PROCESS_MAX 16u
 
@@ -160,9 +159,7 @@ int process_init(void) {
     irq_restore(flags);
     int vfs_result = dnl_vfs_process_init(DNL_PROCESS_KERNEL_PID);
     if (vfs_result != 0) return vfs_result;
-    int nor_result=dnl_mtd_ram_test_init();
-    if(nor_result!=0)return nor_result;
-    return dnl_mtd_ram_nand_init();
+    return vfs_result;
 }
 
 int process_create_user(uint64_t parent_pid, const uint8_t *image,
